@@ -19,7 +19,7 @@
     "@supabase/supabase-js": "^2.119.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "recharts": "^3.11.1"
+    "recharts": "^3.11.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
