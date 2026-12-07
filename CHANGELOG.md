@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.23] - 2026-12-07
+
+### Changed
+- Updated frontend and `/server` dependencies across Dependabot PRs (#100–#106):
+  - `@supabase/supabase-js` from `2.119.2` to `2.120.0` (#103)
+  - `recharts` from `3.11.1` to `3.11.3` (#101)
+  - `vite` from `8.4.0` to `8.4.1` (#105)
+  - `@vitejs/plugin-react` from `6.3.0` to `6.3.1` (#104)
+  - `eslint` from `10.15.0` to `10.16.0` (#102)
+  - `globals` from `17.14.0` to `17.15.0` (#100)
+  - `hono` from `4.13.22` to `4.13.23` (`/server`, #106)
+
 ## [0.2.22] - 2026-11-30
 
 ### Changed
