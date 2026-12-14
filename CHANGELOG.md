@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.24] - 2026-12-14
+
+### Changed
+- Updated frontend and `/server` dependencies across Dependabot PRs (#107–#112):
+  - `vite` from `8.4.1` to `8.4.2` (#107)
+  - `typescript-eslint` from `8.74.0` to `8.75.0` (#109)
+  - `@types/node` from `26.6.11` to `26.6.12` (root, #108; `/server`, #110)
+  - `hono` from `4.13.23` to `5.0.1` (`/server`, #112)
+  - `@types/node-cron` from `3.0.11` to `4.6.0` (`/server`, #111)
+
+### Fixed
+- Updated `server/src/index.ts` Prometheus metrics middleware to use `routePath(c, -1)` from `hono/route` instead of removed `c.req.routePath` for Hono v5 compatibility.
+
 ## [0.2.23] - 2026-12-07
 
 ### Changed
