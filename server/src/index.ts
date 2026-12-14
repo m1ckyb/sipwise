@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import { logger as honoLogger } from 'hono/logger';
+import { routePath } from 'hono/route';
 import { Registry, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 
 const register = new Registry();
@@ -47,7 +48,7 @@ app.use('*', async (c, next) => {
   const duration = performance.now() - start;
   const status = c.res.status;
   // Use Hono's matched route pattern and collapse 404s to avoid unbounded Prometheus cardinality
-  const route = status === 404 ? '__unmatched__' : (c.req.routePath || '__unmatched__');
+  const route = status === 404 ? '__unmatched__' : (routePath(c, -1) || '__unmatched__');
 
   httpRequestsTotal.inc({ method: c.req.method, route, status });
   httpRequestDurationMs.observe({ method: c.req.method, route, status }, duration);
