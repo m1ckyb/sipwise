@@ -1,8 +1,7 @@
 import { useRef, useState, useEffect, type ChangeEvent } from 'react';
 import { useAppContext } from '../../context/AppContext';
-import { supabase } from '../../utils/supabase';
 import { isLocalMode } from '../../utils/mode';
-import { apiGet } from '../../utils/api';
+import { backend } from '../../utils/backend';
 import { sanitizeRestorePayload, type SanitizedRestorePayload } from '../../utils/sanitize';
 import ConfirmModal from '../ConfirmModal';
 
@@ -48,16 +47,7 @@ function DataManagerPanel() {
 
   const fetchRemoteData = async (): Promise<unknown> => {
     if (!user) return null;
-    if (isLocalMode) {
-      return await apiGet('/api/v1/data');
-    }
-    const { data: cloudData, error } = await supabase
-      .from('user_data')
-      .select('*')
-      .eq('id', user.id)
-      .maybeSingle();
-    if (error) throw error;
-    return cloudData;
+    return await backend.userData.get(user.id);
   };
 
   const handleExport = () => {

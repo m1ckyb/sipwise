@@ -1,13 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('./supabase', () => ({
-  supabase: {
-    auth: {
-      getSession: vi.fn().mockResolvedValue({ data: { session: null } }),
+vi.mock('./backend', () => ({
+  backend: {
+    logs: {
+      sendError: vi.fn().mockResolvedValue(undefined),
     },
-    from: vi.fn(() => ({
-      insert: vi.fn().mockResolvedValue({ error: null }),
-    })),
   },
 }));
 

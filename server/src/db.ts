@@ -6,13 +6,27 @@ const maxPoolSize = Number.isFinite(parsedPoolMax)
   ? Math.min(Math.max(parsedPoolMax, 1), 100)
   : 10;
 
-const pool = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
-  max: maxPoolSize,
-  idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000,
-  statement_timeout: 15_000,
-});
+const poolConfig: pg.PoolConfig = process.env.PGHOST
+  ? {
+      host: process.env.PGHOST,
+      port: parseInt(process.env.PGPORT || '5432', 10) || 5432,
+      user: process.env.PGUSER,
+      password: process.env.PGPASSWORD,
+      database: process.env.PGDATABASE,
+      max: maxPoolSize,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+      statement_timeout: 15_000,
+    }
+  : {
+      connectionString: process.env.DATABASE_URL,
+      max: maxPoolSize,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+      statement_timeout: 15_000,
+    };
+
+const pool = new pg.Pool(poolConfig);
 
 pool.on('error', (err) => {
   logger.error({ err }, 'Unexpected database pool error');
@@ -82,7 +96,19 @@ const MIGRATIONS: { id: string; sql: string }[] = [
  * (where docker-entrypoint-initdb.d only runs on a fresh volume).
  */
 export async function runMigrations(): Promise<void> {
-  const client = await pool.connect();
+  let client: pg.PoolClient | null = null;
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      client = await pool.connect();
+      break;
+    } catch (err) {
+      if (attempt === maxAttempts) throw err;
+      logger.warn({ attempt, err }, 'Database not ready yet for migrations; retrying...');
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  if (!client) throw new Error('Unable to acquire DB client for migrations');
   try {
     await client.query(`
       CREATE TABLE IF NOT EXISTS sipwise_schema_migrations (

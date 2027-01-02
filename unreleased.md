@@ -1,5 +1,9 @@
 ### Added
 - Dedicated non-root backup Docker image (`docker/Dockerfile.backup`, `docker/backup.sh`) with pre-installed `aws-cli`, `umask 077`, `SIGTERM` handling, safe post-success pruning, and backup freshness healthcheck.
+- Least-privilege `NOSUPERUSER` PostgreSQL application role bootstrap (`docker/init-app-role.sh`) with discrete `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` env vars in `server/src/db.ts` and `docker-compose.yml`.
+- Unified `BackendAdapter` (`src/utils/backend.ts`) with lazy dynamic loading of `@supabase/supabase-js` (`src/utils/supabase.ts`) so self-hosted builds do not load the Supabase client.
+- Supabase migration `20270102000100_atomic_drink_and_cron_lock.sql` adding `append_drink_atomic` (`FOR UPDATE`) and lease-based `cron_locks` RPCs for Edge Functions.
+- Digest-pinned Docker base images (`@sha256:...`) and commit-SHA-pinned GitHub Actions across all Dockerfiles and CI workflows.
 - Automatic idempotent startup database migrations (`runMigrations`) for self-hosted PostgreSQL deployments and daily retention pruning for `sipwise_error_logs` (30 days) and `sipwise_audit_trail` (90 days).
 - Strict schema allowlist sanitizer (`src/utils/sanitize.ts`) and pure inventory domain helpers (`src/utils/inventory.ts`) with expanded unit test coverage across frontend and `/server`.
 - Supabase migration `20270102000000_security_and_integrity_fixes.sql` fixing `error_logs` `user_id` default, column length limits, per-user composite `idempotency_keys` PK, HTTPS-only `push_subscriptions` check, and dropping redundant `idx_api_keys_key_hash`.

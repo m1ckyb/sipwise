@@ -1,6 +1,4 @@
-import { supabase } from './supabase';
-import { isLocalMode } from './mode';
-import { apiPost, apiDelete } from './api';
+import { backend } from './backend';
 
 const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY;
 if (!VAPID_PUBLIC_KEY) {
@@ -58,7 +56,7 @@ export async function subscribeUserToPush(): Promise<{ subscription: PushSubscri
     });
   }
 
-  const synced = await syncSubscriptionToSupabase(subscription);
+  const synced = await backend.push.upsert(subscription);
   return { subscription, synced };
 }
 
@@ -69,72 +67,11 @@ export async function unsubscribeUserFromPush(): Promise<boolean> {
   const subscription = await registration.pushManager.getSubscription();
 
   if (subscription) {
-    await deleteSubscriptionFromSupabase(subscription.endpoint);
+    await backend.push.remove(subscription.endpoint);
     return await subscription.unsubscribe();
   }
 
   return false;
-}
-
-export async function syncSubscriptionToSupabase(subscription: PushSubscription): Promise<boolean> {
-  try {
-    if (isLocalMode) {
-      await apiPost('/api/v1/push-subscriptions', {
-        endpoint: subscription.endpoint,
-        subscription: subscription.toJSON(),
-      });
-      return true;
-    }
-
-    const { data: { session } } = await supabase.auth.getSession();
-    const userId = session?.user?.id || null;
-
-    const { error } = await supabase
-      .from('push_subscriptions')
-      .upsert(
-        {
-          endpoint: subscription.endpoint,
-          user_id: userId,
-          subscription: subscription.toJSON(),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'endpoint' },
-      );
-
-    if (error) {
-      console.warn('Could not sync push subscription to Supabase cloud:', error.message);
-      return false;
-    }
-
-    return true;
-  } catch (err) {
-    console.error('Error syncing push subscription:', err);
-    return false;
-  }
-}
-
-export async function deleteSubscriptionFromSupabase(endpoint: string): Promise<boolean> {
-  try {
-    if (isLocalMode) {
-      await apiDelete(`/api/v1/push-subscriptions?endpoint=${encodeURIComponent(endpoint)}`);
-      return true;
-    }
-
-    const { error } = await supabase
-      .from('push_subscriptions')
-      .delete()
-      .eq('endpoint', endpoint);
-
-    if (error) {
-      console.warn('Could not delete push subscription from Supabase:', error.message);
-      return false;
-    }
-
-    return true;
-  } catch (err) {
-    console.error('Error deleting push subscription:', err);
-    return false;
-  }
 }
 
 export async function triggerLocalTestNotification(delaySeconds = 0): Promise<(() => void) | undefined> {

@@ -41,7 +41,7 @@ async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T
   await Promise.all(workers);
 }
 
-async function checkAlertsInternal() {
+export async function checkAlertsInternal() {
   if (!vapidConfigured) return;
 
   let lockClient;

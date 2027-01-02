@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { useAppContext } from '../../context/AppContext';
-import { supabase } from '../../utils/supabase';
 import { isLocalMode } from '../../utils/mode';
-import { ApiError, apiPost } from '../../utils/api';
+import { ApiError } from '../../utils/api';
+import { backend } from '../../utils/backend';
 
 function AuthPanel() {
   const { user, refreshUser, lastSynced, isSyncing, pushError, signOut, syncNow, showToast } = useAppContext();
@@ -19,35 +19,17 @@ function AuthPanel() {
     setAuthError(null);
     setIsSubmitting(true);
     try {
-      if (isLocalMode) {
-        const endpoint = authMode === 'login' ? '/api/v1/auth/login' : '/api/v1/auth/signup';
-        await apiPost(endpoint, { email, password });
-        await refreshUser();
-        setPassword('');
-        showToast(
-          authMode === 'login' ? 'Logged in successfully!' : 'Account created successfully!',
-          'success',
-        );
+      if (authMode === 'login') {
+        await backend.auth.signIn(email, password);
       } else {
-        const { error } =
-          authMode === 'login'
-            ? await supabase.auth.signInWithPassword({ email, password })
-            : await supabase.auth.signUp({ email, password });
-
-        if (error) {
-          setAuthError(
-            authMode === 'login'
-              ? 'Invalid email or password. Please try again.'
-              : 'Could not create account. The email may already be registered.',
-          );
-          return;
-        }
-        setPassword('');
-        showToast(
-          authMode === 'login' ? 'Logged in successfully!' : 'Account created successfully!',
-          'success',
-        );
+        await backend.auth.signUp(email, password);
       }
+      await refreshUser();
+      setPassword('');
+      showToast(
+        authMode === 'login' ? 'Logged in successfully!' : 'Account created successfully!',
+        'success',
+      );
     } catch (err) {
       if (err instanceof ApiError && (err.status === 400 || err.status === 401 || err.status === 409 || err.status === 429)) {
         setAuthError(err.message);

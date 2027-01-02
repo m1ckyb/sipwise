@@ -1,9 +1,7 @@
 /**
  * SipWise Structured Telemetry & Observability Logger
  */
-import { supabase } from './supabase';
-import { isLocalMode } from './mode';
-import { apiPost } from './api';
+import { backend } from './backend';
 
 export interface LogPayload {
   message: string;
@@ -61,24 +59,14 @@ class Logger {
     if (level === 'error') {
       console.error(JSON.stringify(payload));
       try {
-        if (isLocalMode) {
-          void apiPost('/api/v1/logs', {
+        void backend.logs
+          .sendError({
             error_message: safeMessage.slice(0, 500),
             ...(safeStack ? { stack_trace: safeStack.slice(0, 4096) } : {}),
             source: 'frontend',
             ...(safeContext ? { context: safeContext } : {}),
-          }).catch(() => {});
-        } else {
-          void supabase.auth.getSession().then(({ data: { session } }) => {
-            return supabase.from('error_logs').insert({
-              user_id: session?.user?.id ?? null,
-              error_message: safeMessage.slice(0, 500),
-              stack_trace: safeStack ? safeStack.slice(0, 4096) : null,
-              source: 'frontend',
-              context: safeContext ?? null,
-            });
-          }).catch(() => {});
-        }
+          })
+          .catch(() => {});
       } catch {
         // Ignore logging failures to prevent cascading errors
       }

@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAppContext } from '../../context/AppContext';
-import { supabase } from '../../utils/supabase';
 import { isLocalMode } from '../../utils/mode';
-import { apiGet } from '../../utils/api';
+import { backend } from '../../utils/backend';
 import {
   isPushSupported,
   requestNotificationPermission,
@@ -63,24 +62,7 @@ function PushNotificationsPanel() {
           if (sub) {
             setSubscriptionEndpoint(sub.endpoint);
             if (user) {
-              let found = false;
-              if (isLocalMode) {
-                try {
-                  const data = await apiGet<{ synced: boolean }>(
-                    `/api/v1/push-subscriptions/check?endpoint=${encodeURIComponent(sub.endpoint)}`,
-                  );
-                  found = data.synced;
-                } catch {
-                  found = false;
-                }
-              } else {
-                const { data, error } = await supabase
-                  .from('push_subscriptions')
-                  .select('endpoint')
-                  .eq('endpoint', sub.endpoint)
-                  .maybeSingle();
-                found = !!data && !error;
-              }
+              const found = await backend.push.checkSynced(sub.endpoint);
               if (!cancelled) setSyncStatus(found ? 'synced' : 'local');
             } else {
               setSyncStatus('local');

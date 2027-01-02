@@ -7,10 +7,7 @@ import {
   type Profile,
   type InventoryItem,
 } from '../utils/bac';
-import { supabase } from '../utils/supabase';
-import type { User } from '@supabase/supabase-js';
-import { isLocalMode } from '../utils/mode';
-import { ApiError, apiGet, apiPost, apiPut } from '../utils/api';
+import { backend, type AuthUser } from '../utils/backend';
 import {
   DEFAULT_PROFILE,
   sanitizeDrink,
@@ -53,7 +50,7 @@ interface AppContextType {
   consumeFromInventory: (id: string, volume: number) => boolean;
   clearHistory: () => void;
   importData: (data: { profile?: Profile; drinks?: Drink[]; presets?: DrinkPreset[] }) => void;
-  user: User | null;
+  user: AuthUser | null;
   refreshUser: () => Promise<void>;
   lastSynced: string | null;
   isSyncing: boolean;
@@ -208,7 +205,7 @@ function hydrateInitialPresets(): DrinkPreset[] {
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [lastSynced, setLastSynced] = useState<string | null>(() => safeGetItem('sipwise_last_synced'));
   const [isSyncing, setIsSyncing] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
@@ -290,29 +287,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const isSober = isUserSober(drinksRef.current, profileRef.current);
 
-      if (isLocalMode) {
-        await apiPut('/api/v1/data', {
-          profile: profileRef.current,
-          drinks: drinksRef.current,
-          presets: presetsRef.current,
-          is_sober: isSober,
-        });
-      } else {
-        const payload = {
-          id: user.id,
-          profile: profileRef.current,
-          drinks: drinksRef.current,
-          presets: presetsRef.current,
-          is_sober: isSober,
-          updated_at: new Date().toISOString(),
-        };
+      await backend.userData.put(user.id, {
+        profile: profileRef.current,
+        drinks: drinksRef.current,
+        presets: presetsRef.current,
+        is_sober: isSober,
+      });
 
-        const { error } = await supabase.from('user_data').upsert(payload);
-        if (error) {
-          setPushError(error.message || 'Failed to sync. Please try again.');
-          return false;
-        }
-      }
       const now = new Date().toLocaleString();
       setLastSynced(now);
       safeSetItem('sipwise_last_synced', now);
@@ -334,31 +315,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const startVersion = mutationVersionRef.current;
 
     try {
-      let data: { profile?: unknown; drinks?: unknown; presets?: unknown } | null = null;
-
-      if (isLocalMode) {
-        try {
-          data = await apiGet<{ profile?: unknown; drinks?: unknown; presets?: unknown }>('/api/v1/data');
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 404) {
-            data = null;
-          } else {
-            throw err;
-          }
-        }
-      } else {
-        const { data: cloudData, error } = await supabase
-          .from('user_data')
-          .select('*')
-          .eq('id', user.id)
-          .maybeSingle();
-
-        if (error) {
-          setPushError(error.message || 'Failed to pull from cloud.');
-          throw new Error(error.message || 'Failed to pull from cloud.');
-        }
-        data = cloudData;
-      }
+      const data = await backend.userData.get(user.id);
 
       // If user mutated local state while pull was in flight, do not overwrite their fresh changes
       if (mutationVersionRef.current !== startVersion) {
@@ -681,26 +638,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshUser = useCallback(async () => {
-    if (isLocalMode) {
-      try {
-        const { user: u } = await apiGet<{ user: { id: string; email: string } }>('/api/v1/auth/me');
-        setUser(u as unknown as User);
-      } catch {
-        setUser(null);
-      }
-    } else {
-      const { data: { session } } = await supabase.auth.getSession();
-      setUser(session?.user ?? null);
-    }
+    const u = await backend.auth.getUser();
+    setUser(u);
   }, []);
 
   const signOut = useCallback(async () => {
     try {
-      if (isLocalMode) {
-        await apiPost('/api/v1/auth/logout', {});
-      } else {
-        await supabase.auth.signOut();
-      }
+      await backend.auth.signOut();
     } catch (err) {
       console.error('Sign out request failed:', err);
       showToast('Signed out locally (server session could not be reached)', 'info');
@@ -748,22 +692,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Auth Listener
   useEffect(() => {
-    if (isLocalMode) {
-      apiGet<{ user: { id: string; email: string } }>('/api/v1/auth/me')
-        .then(({ user: u }) => setUser(u as unknown as User))
-        .catch(() => setUser(null));
-      return;
-    }
-
-    void supabase.auth.getSession().then(({ data: { session } }) => {
-      setUser(session?.user ?? null);
+    return backend.auth.onAuthStateChange((u) => {
+      setUser(u);
     });
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
-    });
-
-    return () => subscription.unsubscribe();
   }, []);
 
   // Pull from cloud on mount or fresh login

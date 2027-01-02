@@ -104,6 +104,26 @@ serve(async (req: Request) => {
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseKey);
 
+    // Acquire distributed lease lock to prevent overlapping runs sending duplicate notifications
+    const { data: lockAcquired, error: lockErr } = await supabase.rpc('acquire_cron_lock', {
+      p_name: 'check_alerts',
+      p_ttl_seconds: 240,
+    });
+    if (lockErr) {
+      console.error('Failed to acquire cron lock:', lockErr);
+      return new Response(JSON.stringify({ error: 'Lock service unavailable' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (!lockAcquired) {
+      return new Response(JSON.stringify({ success: true, message: 'Another check-alerts run is already in progress.' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    try {
     const { data: subscriptionsData, error: subError } = await supabase
       .from('push_subscriptions')
       .select('user_id, subscription, endpoint');
@@ -251,6 +271,9 @@ serve(async (req: Request) => {
       }),
       { headers: { 'Content-Type': 'application/json' } },
     );
+    } finally {
+      await supabase.rpc('release_cron_lock', { p_name: 'check_alerts' });
+    }
   } catch (err) {
     console.error('Unhandled error in check-alerts:', err);
     return new Response(JSON.stringify({ error: 'Internal server error' }), {

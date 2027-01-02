@@ -299,16 +299,25 @@ serve(async (req) => {
         calories: parsedCalories,
       };
 
-      parsedDrinks.push(newDrink);
+      const projectedDrinks = [...parsedDrinks, newDrink];
+      const soberAfter = isUserSober(projectedDrinks, profile, now);
 
-      const soberAfter = isUserSober(parsedDrinks, profile, now);
-      const { error: updateError } = await supabase
-        .from('user_data')
-        .update({ drinks: parsedDrinks, is_sober: soberAfter, updated_at: new Date().toISOString() })
-        .eq('id', userId);
+      // Atomically append under FOR UPDATE row lock in Postgres to prevent lost updates
+      const { data: updatedDrinksRaw, error: appendError } = await supabase.rpc('append_drink_atomic', {
+        p_user_id: userId,
+        p_drink: newDrink,
+        p_is_sober: soberAfter,
+      });
 
-      if (updateError) {
-        throw updateError;
+      if (appendError) {
+        throw appendError;
+      }
+
+      if (Array.isArray(updatedDrinksRaw)) {
+        parsedDrinks.length = 0;
+        parsedDrinks.push(...normalizeDrinkList(updatedDrinksRaw as Drink[]));
+      } else {
+        parsedDrinks.push(newDrink);
       }
 
       addedDrink = {
