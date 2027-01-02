@@ -1,7 +1,7 @@
 {
   "name": "sipwise",
   "private": true,
-  "version": "0.2.26",
+  "version": "2027.1.0",
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
