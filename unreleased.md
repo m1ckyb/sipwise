@@ -9,6 +9,7 @@
 - Supabase migration `20270102000000_security_and_integrity_fixes.sql` fixing `error_logs` `user_id` default, column length limits, per-user composite `idempotency_keys` PK, HTTPS-only `push_subscriptions` check, and dropping redundant `idx_api_keys_key_hash`.
 
 ### Changed
+- Switched project versioning policy from Semantic Versioning (SemVer) to Calendar Versioning (`YYYY.M.PATCH`, npm-compatible without leading zeros) starting with the next release.
 - Decoupled self-hosted local mode detection (`VITE_LOCAL_MODE=true`) from `VITE_API_URL` and normalized API prefixes to fix `/api/v1/api/v1/*` 404s in Docker deployments.
 - Enabled TypeScript `strict: true` in `tsconfig.app.json` and `tsconfig.node.json`, switched `server/tsconfig.json` to `NodeNext` (excluding `*.test.ts` from production `dist/`), added `server/vitest.config.ts`, and split browser vs. Node ESLint targets.
 - Unified BAC calculation defaults (`75kg`, `175cm`, `30y`, `male` fallback) and API contracts across frontend, `/server`, and Supabase Edge Functions.

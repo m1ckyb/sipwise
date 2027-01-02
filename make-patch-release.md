@@ -1,6 +1,6 @@
-# SipWise — Patch Release Guide
+# SipWise — CalVer Release Guide
 
-This document outlines the complete procedure for releasing a **Patch Version** (e.g., `v0.1.22` ➔ `v0.1.23`) for SipWise.
+This document outlines the complete procedure for cutting a **Calendar Versioning (`YYYY.M.PATCH`)** release (e.g., `v2027.1.0` ➔ `v2027.1.1`) for SipWise.
 
 ---
 
@@ -39,16 +39,19 @@ Verify Edge Function Secrets in **Supabase Dashboard** ➔ **Edge Functions** �
 
 ## ✏️ Release File Updates
 
-1. **Check Current Version:** Read version from `VERSION.txt` (e.g., `0.1.22`).
-2. **Determine New Patch Version:** Increment patch number (e.g., `0.1.23`).
+1. **Check Current Version:** Read version from `VERSION.txt` (e.g., `2027.1.0`).
+2. **Determine New CalVer Version (`YYYY.M.PATCH`):**
+   - If the current version is already in the current year and month (no leading zero on month), increment `PATCH` (e.g., `2027.1.0` ➔ `2027.1.1`).
+   - If it is a new month/year (or migrating from legacy SemVer), start at `YYYY.M.0` (e.g., `2027.1.0`).
+   - For a Release Candidate, append `-rc1` (or increment `-rcN`).
 3. **Update Version Files:**
-   - Change `VERSION.txt` to `0.1.23`.
-   - Change `"version"` in `package.json`, `package-lock.json`, `server/package.json`, and `server/package-lock.json` to `"0.1.23"`.
+   - Change `VERSION.txt` to `2027.1.0`.
+   - Change `"version"` in `package.json`, `package-lock.json`, `server/package.json`, and `server/package-lock.json` to `"2027.1.0"`.
 4. **Update Changelog:**
    - Open `CHANGELOG.md`.
    - Add a new section at the top:
      ```markdown
-     ## [0.1.23] - YYYY-MM-DD
+     ## [2027.1.0] - YYYY-MM-DD
      ```
    - Copy unreleased notes from `unreleased.md` into this new section.
    - Reset `unreleased.md` to empty subheaders:
@@ -87,8 +90,8 @@ npx supabase functions deploy check-alerts --project-ref <YOUR_SUPABASE_PROJECT_
 ### Step 3: Git Commit, Push & GitHub Release
 ```bash
 # Commit release changes on dev
-git add VERSION.txt package.json CHANGELOG.md unreleased.md README.md
-git commit -m "chore: release v0.1.23"
+git add VERSION.txt package.json package-lock.json server/package.json server/package-lock.json CHANGELOG.md unreleased.md README.md
+git commit -m "chore(release): v2027.1.0"
 git push origin dev
 
 # Merge dev into main
@@ -101,7 +104,7 @@ git push origin main
 git checkout dev
 
 # Create GitHub Release via gh CLI (pass ONLY the new release's section from CHANGELOG.md, not the whole file)
-gh release create v0.1.23 --title "v0.1.23 - Summary" --notes "<paste only the v0.1.23 section from CHANGELOG.md>"
+gh release create v2027.1.0 --title "v2027.1.0 - Summary" --notes "<paste only the v2027.1.0 section from CHANGELOG.md>"
 ```
 
 ---
@@ -113,8 +116,8 @@ gh release create v0.1.23 --title "v0.1.23 - Summary" --notes "<paste only the v
 ### Step 1: Commit & Push to Dev
 ```bash
 # Commit release changes on dev
-git add VERSION.txt package.json CHANGELOG.md unreleased.md README.md
-git commit -m "chore: release v0.1.23"
+git add VERSION.txt package.json package-lock.json server/package.json server/package-lock.json CHANGELOG.md unreleased.md README.md
+git commit -m "chore(release): v2027.1.0"
 git push origin dev
 ```
 
@@ -135,7 +138,7 @@ git checkout main
 git pull origin main
 
 # Create GitHub Release via gh CLI (pass ONLY the new release's section from CHANGELOG.md, not the whole file)
-gh release create v0.1.23 --title "v0.1.23 - Summary" --notes "<paste only the v0.1.23 section from CHANGELOG.md>"
+gh release create v2027.1.0 --title "v2027.1.0 - Summary" --notes "<paste only the v2027.1.0 section from CHANGELOG.md>"
 
 # Switch back to dev
 git checkout dev

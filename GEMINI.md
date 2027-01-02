@@ -26,27 +26,23 @@ When requested to "Make a dev release":
 
     Push to Dev: Push the current code to the dev branch.
 
-When requested to "Make a release" (where <type> is Patch, Minor, Major, or unspecified), the following steps must be performed on the dev branch based on Semantic Versioning:
+When requested to "Make a release" (or "Make an RC release" / "Make a patch release"), the following steps must be performed on the dev branch based on Calendar Versioning (`YYYY.M.PATCH`):
 
-    Determine New Version: Read the current version from VERSION.txt (e.g., X.Y.Z).
-        - For a final Patch, Minor, or Major release (or if the type is unspecified):
-            - If the current version is an RC release (e.g., X.Y.Z-rcW), the new version will be that version minus the `-rcW` tag (e.g., X.Y.Z).
-            - If the current version is NOT an RC release:
-                - For a Patch release: X.Y.(Z+1).
-                - For a Minor release: X.(Y+1).0.
-                - For a Major release: (X+1).0.0.
+    Determine New Version: Read the current version from VERSION.txt and compare against the current year (`YYYY`, 4-digit) and month (`M`, 1–12 with no leading zero so `package.json` stays npm-compatible):
+        - Format: `YYYY.M.PATCH` (e.g., `2027.1.0`, `2027.1.1`, `2027.2.0`), where `PATCH` starts at `0` each calendar month and increments by `1` for each subsequent release in the same month.
+        - For a final release:
+            - If the current version in VERSION.txt is an RC for the current `YYYY.M` (e.g., `2027.1.0-rc2`), the new version strips the `-rcW` tag (e.g., `2027.1.0`).
+            - Else if the current version in VERSION.txt is already in the current `YYYY.M` (e.g., `2027.1.0`), increment `PATCH`: `YYYY.M.(PATCH+1)` (e.g., `2027.1.1`).
+            - Otherwise (new month/year, or transitioning from legacy SemVer), start at `YYYY.M.0` (e.g., `2027.1.0`).
         - For a Release Candidate (RC) release:
-            - If the current version IS already an RC release (e.g., X.Y.Z-rcW), the new version will simply increment the RC count: X.Y.Z-rc(W+1).
-            - If the current version is NOT an RC release (e.g., X.Y.Z), the new version goes to the next target release number with a `-rc1` tag:
-                - For a Patch RC: X.Y.(Z+1)-rc1
-                - For a Minor RC: X.(Y+1).0-rc1
-                - For a Major RC: (X+1).0.0-rc1
+            - If the current version IS already an RC for the current `YYYY.M` (e.g., `2027.1.0-rc1`), increment the RC count: `YYYY.M.PATCH-rc(W+1)` (e.g., `2027.1.0-rc2`).
+            - Otherwise, compute the next target `YYYY.M.PATCH` using the final-release rule above and append `-rc1` (e.g., `2027.1.0-rc1` or `2027.1.1-rc1`).
             - Note: RC releases must always be tagged as a pre-release on GitHub (using the `--prerelease` flag).
 
     Update CHANGELOG.md:
-        Create a new version heading with the new version number and current date (e.g., ## [1.0.0] - YYYY-MM-DD).
+        Create a new version heading with the new version number and current date (e.g., `## [2027.1.0] - 2027-01-02`).
         Move only the content from unreleased.md that hasn't been released yet into this new section.
-        Note: If making any release except for an RC (e.g., a final Patch, Minor, or Major release), check for any previous `-rc` releases belonging to this version cycle and aggregate/add their changes to the new release changelog section.
+        Note: If making a final release, check for any previous `-rc` releases belonging to this version cycle and aggregate/add their changes to the new release changelog section.
         CRITICAL: Ensure you do not duplicate entries already present in older versions of CHANGELOG.md.
         Do not add an [Unreleased] section back to the top of CHANGELOG.md.
 
@@ -54,8 +50,7 @@ When requested to "Make a release" (where <type> is Patch, Minor, Major, or unsp
 
     Update VERSION.txt: Change the content of VERSION.txt to the new version number.
 
-    Update package.json version: Change the "version" field in package.json to match VERSION.txt. The ProfileSettings page reads this field to display the version number (e.g., SipWise v0.1.18).
-
+    Update package versions: Change the "version" field in `package.json`, `package-lock.json`, `server/package.json`, and `server/package-lock.json` to match `VERSION.txt`. The ProfileSettings page and `/api/health` read these fields to display the version number (e.g., `SipWise v2027.1.0`).
 
     Update Documentation: Review README.md and other docs to reflect new features or significant changes.
 
@@ -64,4 +59,4 @@ When requested to "Make a release" (where <type> is Patch, Minor, Major, or unsp
     Merge to Main: Checkout main, merge dev, and push to origin main.
 
     GitHub Release: Use the gh CLI to create a release/pre-release on GitHub, using the notes extracted from the changelog.
-        Command: gh release create vX.Y.Z --title "vX.Y.Z - Description" --notes "content from changelog" --prerelease
+        Command: `gh release create vYYYY.M.PATCH --title "vYYYY.M.PATCH - Description" --notes "content from changelog"` (add `--prerelease` for RC releases)
