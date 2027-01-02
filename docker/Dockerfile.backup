@@ -1,0 +1,10 @@
+FROM postgres:16-alpine
+RUN apk upgrade --no-cache \
+ && apk add --no-cache aws-cli \
+ && addgroup -g 1000 -S backup \
+ && adduser -u 1000 -S -G backup backup \
+ && mkdir -p /backups \
+ && chown backup:backup /backups
+COPY --chmod=755 docker/backup.sh /usr/local/bin/backup.sh
+USER backup
+ENTRYPOINT ["/usr/local/bin/backup.sh"]

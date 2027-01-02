@@ -20,17 +20,18 @@ self.addEventListener('message', (event) => {
 
 // Handle push events
 self.addEventListener('push', (event) => {
-  let data: { title?: string; body?: string } = {};
-  
+  let rawData: unknown = null;
+
   if (event.data) {
     try {
-      data = event.data.json();
+      rawData = event.data.json();
     } catch {
-      data = { body: event.data.text() };
+      rawData = { body: event.data.text() };
     }
   }
 
-  // Validate and sanitise payload fields to prevent spoofed notifications
+  const data = (rawData && typeof rawData === 'object' ? rawData : {}) as { title?: unknown; body?: unknown };
+
   const title =
     typeof data.title === 'string' && data.title.length > 0 && data.title.length <= 100
       ? data.title
@@ -49,44 +50,27 @@ self.addEventListener('push', (event) => {
   } as NotificationOptions;
 
   event.waitUntil(
-    self.registration.showNotification(title, options)
+    self.registration.showNotification(title, options),
   );
 });
-
 
 // Handle notification click events
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  // Focus or open the application
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       const scope = self.registration.scope;
-      
-      // Look for an open app window matching our scope
+
       for (const client of clientList) {
         if (client.url.startsWith(scope) && 'focus' in client) {
           return client.focus();
         }
       }
-      
-      // If no open window, open a new one
+
       if (self.clients.openWindow) {
         return self.clients.openWindow(scope);
       }
-    })
+    }),
   );
-});
-
-// Handle background sync events for offline-first drink logging & cloud sync
-self.addEventListener('sync', (event: Event & { tag?: string; waitUntil?: (p: Promise<unknown>) => void }) => {
-  if (event.tag === 'sync-sipwise-data') {
-    event.waitUntil?.(
-      self.clients.matchAll({ type: 'window' }).then((clients) => {
-        for (const client of clients) {
-          client.postMessage({ type: 'BACKGROUND_SYNC_TRIGGERED' });
-        }
-      })
-    );
-  }
 });

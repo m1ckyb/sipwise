@@ -5,14 +5,19 @@ on:
     branches:
       - dev
 
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
-  build-and-deploy:
+  build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write
+      contents: read
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -38,18 +43,106 @@ jobs:
           JWT_SECRET: ci-test-secret-must-be-at-least-32-chars
           ENCRYPTION_SECRET: ci-test-encryption-secret-must-be-at-least-32-chars
 
-      - name: Run Backend Tests 🧪
-        run: cd server && npm ci && npm test -- --run
+      - name: Build & Test Backend 🧪
+        run: cd server && npm ci && npm run build && npm test -- --run
         env:
           JWT_SECRET: ci-test-secret-must-be-at-least-32-chars
           ENCRYPTION_SECRET: ci-test-encryption-secret-must-be-at-least-32-chars
 
-      - name: Build 🏗️
-        run: npm run build
+      - name: Build Frontend 🏗️
+        run: npm run build && rm -f dist/CNAME
         env:
           VITE_SUPABASE_URL: ${{ secrets.STAGING_VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.STAGING_VITE_SUPABASE_ANON_KEY }}
           VITE_VAPID_PUBLIC_KEY: ${{ secrets.STAGING_VITE_VAPID_PUBLIC_KEY }}
+
+      - name: Upload Staging Dist Artifact 📦
+        uses: actions/upload-artifact@v7
+        with:
+          name: staging-dist
+          path: dist/
+          retention-days: 1
+
+  docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      POSTGRES_PASSWORD: ci-test-postgres-password
+      JWT_SECRET: ci-test-secret-must-be-at-least-32-chars
+      ENCRYPTION_SECRET: ci-test-encryption-secret-must-be-at-least-32-chars
+      ALLOWED_ORIGINS: https://localhost
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Docker images
+        run: docker compose build
+
+      - name: Run Trivy vulnerability scanner (API)
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: sipwise-api
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+
+      - name: Run Trivy vulnerability scanner (Frontend)
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: sipwise-frontend
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH
+
+      - name: Start stack and run E2E smoke checks
+        run: |
+          docker compose up -d || { docker compose logs; docker compose down; exit 1; }
+          for i in $(seq 1 20); do
+            if curl -sfkL https://localhost/api/health | grep -q '"status":"ok"'; then
+              echo "Health check passed"
+              METRICS_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost/api/metrics)
+              if [ "$METRICS_STATUS" -ne 403 ]; then
+                echo "::error::/api/metrics should be blocked (expected 403, got $METRICS_STATUS)"
+                docker compose down
+                exit 1
+              fi
+              ME_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost/api/v1/auth/me)
+              if [ "$ME_STATUS" -ne 401 ]; then
+                echo "::error::/api/v1/auth/me smoke check failed (expected 401, got $ME_STATUS)"
+                docker compose down
+                exit 1
+              fi
+              docker compose down
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs
+          docker compose down
+          exit 1
+
+  deploy-staging:
+    needs: [build-and-test, docker-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - name: Checkout 🛎️
+        uses: actions/checkout@v7
+
+      - name: Download Staging Dist Artifact 📦
+        uses: actions/download-artifact@v7
+        with:
+          name: staging-dist
+          path: dist/
 
       - name: Deploy Staging Frontend 🚀
         uses: peaceiris/actions-gh-pages@v4
@@ -75,15 +168,12 @@ jobs:
         if: steps.check-supabase.outputs.enabled == 'true'
         uses: supabase/setup-cli@v3
         with:
-          version: latest
+          version: v2.22.6
 
       - name: Deploy Database Migrations 🗄️
         if: steps.check-supabase.outputs.enabled == 'true'
         run: |
           supabase link --project-ref "$SUPABASE_PROJECT_ID"
-          supabase migration repair --remote --yes --status applied 20260719182000 --password "$SUPABASE_DB_PASSWORD"
-          supabase migration repair --remote --yes --status applied 20260719183500 --password "$SUPABASE_DB_PASSWORD"
-          supabase migration repair --remote --yes --status applied 20260728215000 --password "$SUPABASE_DB_PASSWORD"
           supabase db push --remote --yes --password "$SUPABASE_DB_PASSWORD"
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.STAGING_SUPABASE_ACCESS_TOKEN }}
@@ -93,69 +183,21 @@ jobs:
       - name: Deploy Supabase API Edge Functions ☁️
         if: steps.check-supabase.outputs.enabled == 'true'
         run: |
-          supabase functions deploy api --remote=${{ secrets.STAGING_SUPABASE_PROJECT_ID }} --yes --no-verify-jwt
-          supabase functions deploy check-alerts --remote=${{ secrets.STAGING_SUPABASE_PROJECT_ID }} --yes --no-verify-jwt
+          supabase functions deploy api --project-ref "$SUPABASE_PROJECT_ID" --yes --no-verify-jwt
+          supabase functions deploy check-alerts --project-ref "$SUPABASE_PROJECT_ID" --yes --no-verify-jwt
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.STAGING_SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ secrets.STAGING_SUPABASE_PROJECT_ID }}
 
       - name: Verify Post-Deployment Health Check 🏥
         if: steps.check-supabase.outputs.enabled == 'true'
         run: |
           echo "Running post-deployment API health check..."
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X OPTIONS "https://${{ secrets.STAGING_SUPABASE_PROJECT_ID }}.supabase.co/functions/v1/api" || true)
-          if [ "$STATUS" -ne 200 ] && [ "$STATUS" -ne 401 ]; then
-            echo "::error::Post-deployment health check failed with status $STATUS. Rollback required."
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/api" || true)
+          if [ "$STATUS" -ne 401 ]; then
+            echo "::error::Post-deployment API check failed (expected 401 without key, got $STATUS)."
             exit 1
           fi
           echo "Post-deployment health check passed (HTTP status $STATUS)."
-
-  docker-build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      POSTGRES_PASSWORD: ci-test-postgres-password
-      JWT_SECRET: ci-test-secret-must-be-at-least-32-chars
-      ENCRYPTION_SECRET: ci-test-encryption-secret-must-be-at-least-32-chars
-      ALLOWED_ORIGINS: https://localhost
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Build Docker images
-        run: docker compose build
-
-      - name: Run Trivy vulnerability scanner (API)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: sipwise-api
-          format: table
-          exit-code: '1'
-          severity: CRITICAL,HIGH
-
-      - name: Run Trivy vulnerability scanner (Frontend)
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: sipwise-frontend
-          format: table
-          exit-code: '1'
-          ignore-unfixed: true
-          severity: CRITICAL
-
-      - name: Start stack and run health check
-        run: |
-          docker compose up -d || { docker compose logs; docker compose down; exit 1; }
-          for i in $(seq 1 15); do
-            if curl -sfkL https://localhost/api/health | grep -q '"status":"ok"'; then
-              echo "Health check passed"
-              docker compose down
-              exit 0
-            fi
-            sleep 2
-          done
-          docker compose logs
-          docker compose down
-          exit 1
+        env:
+          SUPABASE_PROJECT_ID: ${{ secrets.STAGING_SUPABASE_PROJECT_ID }}

@@ -1,21 +1,53 @@
 import cron, { type ScheduledTask } from 'node-cron';
 import { db } from '../db.js';
-import { calculateBAC, type Drink, type Profile } from '../utils/bac.js';
+import { isUserSober, type Drink, type Profile } from '../utils/bac.js';
 import { decryptData } from '../utils/crypto.js';
+import { isValidPushEndpoint } from '../utils/pushValidation.js';
 import { vapidConfigured, webpush } from '../utils/vapid.js';
 import { logger } from '../utils/logger.js';
 
 const scheduledTasks: ScheduledTask[] = [];
+let activeRunPromise: Promise<void> | null = null;
 
 const CHECK_ALERTS_LOCK_ID = 8675309;
+const USER_BATCH_SIZE = 100;
+const PUSH_CONCURRENCY = 10;
+const PUSH_TIMEOUT_MS = 10_000;
 
-async function checkAlerts() {
+interface SubRow {
+  user_id: string;
+  subscription: webpush.PushSubscription;
+  endpoint: string;
+}
+
+interface UserRow {
+  id: string;
+  profile: unknown;
+  drinks: unknown;
+  is_sober: boolean | null;
+  updated_at: string;
+}
+
+async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (next !== undefined) {
+        await worker(next);
+      }
+    }
+  });
+  await Promise.all(workers);
+}
+
+async function checkAlertsInternal() {
   if (!vapidConfigured) return;
 
-  let client;
+  let lockClient;
   try {
-    client = await db.connect();
-    const lockResult = await client.query('SELECT pg_try_advisory_lock($1) as acquired', [CHECK_ALERTS_LOCK_ID]);
+    lockClient = await db.connect();
+    const lockResult = await lockClient.query('SELECT pg_try_advisory_lock($1) as acquired', [CHECK_ALERTS_LOCK_ID]);
     if (!lockResult.rows[0]?.acquired) {
       logger.debug('Another instance is currently checking alerts; skipping.');
       return;
@@ -24,55 +56,79 @@ async function checkAlerts() {
     try {
       logger.info('Checking BAC levels for active users');
 
-      const { rows: subscriptions } = await client.query(
-        'SELECT user_id, subscription, endpoint FROM sipwise_push_subscriptions',
-      );
+      let offset = 0;
+      let totalAlertsSent = 0;
 
-      if (subscriptions.length === 0) return;
+      while (true) {
+        // Fetch active (or unknown-state) users who actually have push subscriptions, in bounded batches
+        const { rows: users } = await db.query(
+          `SELECT u.id, u.profile, u.drinks, u.is_sober, u.updated_at
+           FROM sipwise_user_data u
+           WHERE (u.is_sober = false OR u.is_sober IS NULL)
+             AND EXISTS (SELECT 1 FROM sipwise_push_subscriptions p WHERE p.user_id = u.id)
+           ORDER BY u.id
+           LIMIT $1 OFFSET $2`,
+          [USER_BATCH_SIZE, offset],
+        ) as { rows: UserRow[] };
 
-      const subsByUser = new Map<string, typeof subscriptions>();
-      for (const sub of subscriptions) {
-        if (!sub.user_id) continue;
-        const list = subsByUser.get(sub.user_id) ?? [];
-        list.push(sub);
-        subsByUser.set(sub.user_id, list);
-      }
-      const userIds = [...subsByUser.keys()];
-      if (userIds.length === 0) return;
+        if (users.length === 0) break;
 
-      const { rows: users } = await client.query(
-        'SELECT id, profile, drinks, is_sober FROM sipwise_user_data WHERE id = ANY($1)',
-        [userIds],
-      );
+        const batchUserIds = users.map((u) => u.id);
+        const { rows: subscriptions } = await db.query(
+          'SELECT user_id, subscription, endpoint FROM sipwise_push_subscriptions WHERE user_id = ANY($1)',
+          [batchUserIds],
+        ) as { rows: SubRow[] };
 
-      let alertsSent = 0;
-      const soberIds: string[] = [];
-      const activeIds: string[] = [];
-
-      for (const user of users) {
-        if (!user.profile || !user.drinks) continue;
-
-        let profile: Profile | null;
-        let drinks: Drink[];
-        try {
-          profile = decryptData(user.profile, user.id) as Profile | null;
-          drinks = (decryptData(user.drinks, user.id) as Drink[]) || [];
-        } catch (err) {
-          logger.error({ err, userId: user.id }, 'Failed to decrypt user data in checkAlerts; skipping user');
-          continue;
+        const subsByUser = new Map<string, SubRow[]>();
+        for (const sub of subscriptions) {
+          const list = subsByUser.get(sub.user_id) ?? [];
+          list.push(sub);
+          subsByUser.set(sub.user_id, list);
         }
 
-        if (!profile) continue;
+        const expiredEndpoints: string[] = [];
+        const soberTransitions: { id: string; updatedAt: string }[] = [];
+        const activeTransitions: { id: string; updatedAt: string }[] = [];
 
-        const currentBAC = calculateBAC(drinks, profile);
-        const wasSober = user.is_sober ?? true;
-        const isSoberNow = currentBAC === 0;
+        const pushTasks: { user: UserRow; subs: SubRow[] }[] = [];
 
-        if (isSoberNow && !wasSober) {
-          const userSubs = subsByUser.get(user.id) ?? [];
+        for (const user of users) {
+          if (!user.profile || !user.drinks) continue;
+
+          let profile: Profile | null;
+          let drinks: Drink[];
+          try {
+            profile = decryptData(user.profile, user.id, 'profile') as Profile | null;
+            drinks = (decryptData(user.drinks, user.id, 'drinks') as Drink[]) || [];
+          } catch (err) {
+            logger.error({ err, userId: user.id }, 'Failed to decrypt user data in checkAlerts; skipping user');
+            continue;
+          }
+
+          if (!profile) continue;
+
+          const wasSober = user.is_sober === true;
+          const isSoberNow = isUserSober(drinks, profile);
+
+          if (isSoberNow && !wasSober) {
+            pushTasks.push({ user, subs: subsByUser.get(user.id) ?? [] });
+          } else if (!isSoberNow && user.is_sober === null) {
+            activeTransitions.push({ id: user.id, updatedAt: user.updated_at });
+          }
+        }
+
+        // Send push notifications with bounded concurrency and per-request timeout
+        await runWithConcurrency(pushTasks, PUSH_CONCURRENCY, async ({ user, subs }) => {
           let deliveredOrGone = false;
 
-          for (const sub of userSubs) {
+          for (const sub of subs) {
+            const targetEndpoint = sub.subscription?.endpoint || sub.endpoint;
+            if (!isValidPushEndpoint(targetEndpoint)) {
+              logger.warn({ userId: user.id }, 'Skipping and removing invalid/unsafe push endpoint');
+              expiredEndpoints.push(sub.endpoint);
+              continue;
+            }
+
             try {
               await webpush.sendNotification(
                 sub.subscription,
@@ -80,47 +136,71 @@ async function checkAlerts() {
                   title: 'Sober Alert!',
                   body: 'Your estimated BAC is now back to 0.00%. You are sober!',
                 }),
+                { timeout: PUSH_TIMEOUT_MS },
               );
-              alertsSent++;
+              totalAlertsSent++;
               deliveredOrGone = true;
             } catch (err: unknown) {
-              logger.error({ err, endpoint: sub.endpoint }, 'Failed to send push notification');
+              logger.error({ err, userId: user.id }, 'Failed to send push notification');
               const statusCode = err && typeof err === 'object' && 'statusCode' in err
                 ? (err as Record<string, unknown>).statusCode
                 : undefined;
               if (statusCode === 410 || statusCode === 404) {
-                await client.query('DELETE FROM sipwise_push_subscriptions WHERE endpoint = $1', [sub.endpoint]);
+                expiredEndpoints.push(sub.endpoint);
                 deliveredOrGone = true;
               }
             }
           }
 
-          if (deliveredOrGone || userSubs.length === 0) {
-            soberIds.push(user.id);
+          if (deliveredOrGone || subs.length === 0) {
+            soberTransitions.push({ id: user.id, updatedAt: user.updated_at });
           }
-        } else if (!isSoberNow && wasSober) {
-          activeIds.push(user.id);
+        });
+
+        // Batch-delete expired push subscriptions
+        if (expiredEndpoints.length > 0) {
+          await db.query(
+            'DELETE FROM sipwise_push_subscriptions WHERE endpoint = ANY($1)',
+            [Array.from(new Set(expiredEndpoints))],
+          );
         }
+
+        // Optimistically update is_sober ONLY if updated_at hasn't changed while pushes were in flight
+        for (const item of soberTransitions) {
+          await db.query(
+            'UPDATE sipwise_user_data SET is_sober = true WHERE id = $1 AND updated_at = $2',
+            [item.id, item.updatedAt],
+          );
+        }
+        for (const item of activeTransitions) {
+          await db.query(
+            'UPDATE sipwise_user_data SET is_sober = false WHERE id = $1 AND updated_at = $2',
+            [item.id, item.updatedAt],
+          );
+        }
+
+        if (users.length < USER_BATCH_SIZE) break;
+        offset += USER_BATCH_SIZE;
       }
 
-      if (soberIds.length > 0) {
-        await client.query('UPDATE sipwise_user_data SET is_sober = true, updated_at = now() WHERE id = ANY($1)', [soberIds]);
-      }
-      if (activeIds.length > 0) {
-        await client.query('UPDATE sipwise_user_data SET is_sober = false, updated_at = now() WHERE id = ANY($1)', [activeIds]);
-      }
-
-      if (alertsSent > 0) {
-        logger.info({ alertsSent }, 'Sent sober alerts');
+      if (totalAlertsSent > 0) {
+        logger.info({ alertsSent: totalAlertsSent }, 'Sent sober alerts');
       }
     } finally {
-      await client.query('SELECT pg_advisory_unlock($1)', [CHECK_ALERTS_LOCK_ID]).catch(() => {});
+      await lockClient.query('SELECT pg_advisory_unlock($1)', [CHECK_ALERTS_LOCK_ID]).catch(() => {});
     }
   } catch (err) {
     logger.error({ err }, 'Error checking alerts');
   } finally {
-    client?.release();
+    lockClient?.release();
   }
+}
+
+function checkAlerts() {
+  if (activeRunPromise) return;
+  activeRunPromise = checkAlertsInternal().finally(() => {
+    activeRunPromise = null;
+  });
 }
 
 async function cleanupIdempotencyKeys() {
@@ -139,7 +219,7 @@ async function cleanupIdempotencyKeys() {
 async function cleanupRateLimitEntries() {
   try {
     const { rowCount } = await db.query(
-      'DELETE FROM sipwise_rate_limits WHERE window_start < now() - interval \'2 hours\'',
+      "DELETE FROM sipwise_rate_limits WHERE window_start < now() - interval '2 hours'",
     );
     if (rowCount && rowCount > 0) {
       logger.info({ deleted: rowCount }, 'Cleaned up stale rate limit entries');
@@ -162,18 +242,41 @@ async function cleanupTokenBlacklist() {
   }
 }
 
+async function cleanupLogsAndAudit() {
+  try {
+    const errRes = await db.query(
+      "DELETE FROM sipwise_error_logs WHERE created_at < now() - interval '30 days'",
+    );
+    const auditRes = await db.query(
+      "DELETE FROM sipwise_audit_trail WHERE created_at < now() - interval '90 days'",
+    );
+    if ((errRes.rowCount ?? 0) > 0 || (auditRes.rowCount ?? 0) > 0) {
+      logger.info(
+        { deletedErrors: errRes.rowCount ?? 0, deletedAudit: auditRes.rowCount ?? 0 },
+        'Cleaned up expired error logs and audit trail',
+      );
+    }
+  } catch (err) {
+    logger.error({ err }, 'Error cleaning up error logs and audit trail');
+  }
+}
+
 export function startCron() {
   scheduledTasks.push(cron.schedule('*/5 * * * *', checkAlerts));
   scheduledTasks.push(cron.schedule('0 3 * * *', cleanupIdempotencyKeys));
+  scheduledTasks.push(cron.schedule('30 3 * * *', cleanupLogsAndAudit));
   scheduledTasks.push(cron.schedule('0 * * * *', cleanupRateLimitEntries));
   scheduledTasks.push(cron.schedule('0 * * * *', cleanupTokenBlacklist));
 
-  logger.info('Cron jobs scheduled (alerts/5min, idempotency/daily, rate-limits/hourly, blacklist/hourly)');
+  logger.info('Cron jobs scheduled (alerts/5min, idempotency+logs/daily, rate-limits+blacklist/hourly)');
 }
 
-export function stopCron() {
+export async function stopCron() {
   for (const task of scheduledTasks) {
     task.stop();
   }
   scheduledTasks.length = 0;
+  if (activeRunPromise) {
+    await activeRunPromise.catch(() => {});
+  }
 }

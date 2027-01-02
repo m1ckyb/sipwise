@@ -3,13 +3,27 @@ import NavBar from './components/NavBar';
 import type { View } from './components/NavBar';
 import Dashboard from './components/Dashboard';
 import ReloadPrompt from './components/ReloadPrompt';
-import { useAppContext } from './context/AppContext';
+import { useAppContext, useToasts } from './context/AppContext';
 import type { Drink } from './utils/bac';
+import { needsReplenishment } from './utils/inventory';
 
 const History = lazy(() => import('./components/History'));
 const ProfileSettings = lazy(() => import('./components/ProfileSettings'));
 const DrinkLogger = lazy(() => import('./components/DrinkLogger'));
 const InventoryManager = lazy(() => import('./components/InventoryManager'));
+
+function ToastOverlay() {
+  const toasts = useToasts();
+  return (
+    <div className="toast-container" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast ${t.type}`}>
+          {t.message}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function App() {
   const [currentView, setCurrentView] = useState<View>('dashboard');
@@ -26,18 +40,11 @@ function App() {
     setEditingDrink(undefined);
   };
 
-  // Destructure toasts from context — must be inside App (the only component with AppProvider parent)
-  const { toasts, profile, inventory } = useAppContext();
+  const { profile, inventory } = useAppContext();
 
   const needsReplenish = useMemo(() => {
     if (profile.appMode !== 'inventory') return false;
-    return inventory.some(item => {
-      if (item.type === 'container') {
-        return item.quantity === 0 && item.remainingVolume < 400;
-      } else {
-        return item.quantity < 4;
-      }
-    });
+    return needsReplenishment(inventory);
   }, [inventory, profile.appMode]);
 
   return (
@@ -46,17 +53,11 @@ function App() {
         <h1>SipWise</h1>
       </header>
 
-      <div className="toast-container">
-        {toasts.map(t => (
-          <div key={t.id} className={`toast ${t.type}`}>
-            {t.message}
-          </div>
-        ))}
-      </div>
+      <ToastOverlay />
 
       {needsReplenish && (
-        <div 
-          className="replenish-banner" 
+        <div
+          className="replenish-banner"
           style={{
             background: 'rgba(244, 67, 54, 0.12)',
             border: '1px solid rgba(244, 67, 54, 0.25)',
@@ -79,9 +80,7 @@ function App() {
 
       <main>
         <Suspense fallback={<div style={{ padding: '2rem', textAlign: 'center', opacity: 0.7 }}>Loading view...</div>}>
-          {currentView === 'dashboard' && (
-            <Dashboard onAddClick={() => openLogger()} />
-          )}
+          {currentView === 'dashboard' && <Dashboard onAddClick={() => openLogger()} />}
           {currentView === 'history' && <History onEditClick={openLogger} />}
           {currentView === 'inventory' && <InventoryManager />}
           {currentView === 'profile' && <ProfileSettings />}

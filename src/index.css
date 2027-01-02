@@ -2,6 +2,8 @@
   --primary: #003B6F;
   --primary-variant: #00264d;
   --secondary: #03dac6;
+  --accent: #03dac6;
+  --text-muted: rgba(255, 255, 255, 0.65);
   --background: #121212;
   --surface: #1e1e1e;
   --error: #cf6679;
@@ -446,7 +448,8 @@ input, select {
   color: var(--on-primary);
   box-shadow: 0 4px 15px rgba(0, 59, 111, 0.4);
 }
-.quick-drink-btn {
+.quick-drink-btn,
+.quick-add-btn {
   flex: 1;
   padding: var(--spacing-lg);
   font-size: 1.2rem;

@@ -81,40 +81,41 @@ Run SipWise entirely on your own hardware with Docker Compose. No Supabase accou
    cd sipwise
    cp docker/.env.example docker/.env
    ```
-   Edit `docker/.env` — at minimum, set `JWT_SECRET` and your VAPID keys.
+   Edit `docker/.env` — set strong random values for `POSTGRES_PASSWORD`, `JWT_SECRET`, and `ENCRYPTION_SECRET` (e.g., `openssl rand -hex 32`), plus `DOMAIN` / `ALLOWED_ORIGINS` (defaults to `localhost` / `https://localhost`) and optional VAPID keys.
 
 2. **Start everything:**
    ```bash
-   docker compose --env-file docker/.env up -d
+   docker compose --env-file docker/.env up -d --build
    ```
-   SipWise will be available at `http://localhost:8080` (configurable via `PORT` in `docker/.env`).
+   SipWise will be available over HTTPS via Caddy at `https://localhost` (or `https://<DOMAIN>` with automatic Let's Encrypt TLS).
 
 3. **Create an account** using the Sign Up form in the Profile section.
 
 ### How It Works
 
-- **Environment toggle:** Setting `VITE_API_URL=/api` activates local mode. When absent, the app uses Supabase.
-- **PostgreSQL** stores users, data, push subscriptions, API keys, and error logs with `sipwise_`-prefixed tables.
-- **Nginx** reverse-proxies `/api/*` to the Hono backend on port 3000.
-- **`node-cron`** runs a sober alert checker every 5 minutes (replacing Supabase's `pg_cron`).
+- **Environment toggle:** Docker builds automatically set `VITE_LOCAL_MODE=true` so the frontend talks to the same-origin Caddy reverse proxy. When absent, the app uses Supabase.
+- **PostgreSQL** (isolated on an internal Docker network) stores users, AES-256-GCM encrypted user data, push subscriptions, API keys, audit logs, and error logs with `sipwise_`-prefixed tables. Automatic startup migrations keep existing self-hosted volumes up to date.
+- **Caddy** runs non-root, compresses responses (`zstd`/`gzip`), blocks public `/api/metrics*`, and reverse-proxies `/api/*` to the Hono backend on port 3000.
+- **`node-cron`** runs a sober alert checker every 5 minutes and daily retention cleanup for error logs, audit logs, rate limits, and idempotency keys.
 
 ### External REST API
 
-The local deployment includes a REST API for Home Assistant and other integrations:
+The local deployment includes a versioned REST API (`/api/v1`) for Home Assistant and other integrations:
 
 ```bash
-# Generate an API key (requires JWT auth from login)
-curl -X POST http://localhost:8080/api/keys \
+# Generate an API key (requires authenticated cookie/JWT from login)
+curl -k -X POST https://localhost/api/v1/keys \
+  -H "Origin: https://localhost" \
   -H "Authorization: Bearer <your-jwt>" \
   -H "Content-Type: application/json" \
   -d '{"name": "Home Assistant"}'
 
 # Fetch BAC data (uses API key)
-curl http://localhost:8080/api/bac \
+curl -k https://localhost/api/v1/bac \
   -H "x-api-key: sw_<your-api-key>"
 
-# Add a drink
-curl -X POST http://localhost:8080/api/bac \
+# Add a drink (supports optional x-idempotency-key header)
+curl -k -X POST https://localhost/api/v1/bac \
   -H "x-api-key: sw_<your-api-key>" \
   -H "Content-Type: application/json" \
   -d '{"action":"add_drink","volume":330,"abv":5,"name":"Beer"}'
@@ -213,10 +214,10 @@ This project is configured for automated deployment via GitHub Actions.
 
 ### 1. Configure `vite.config.ts`
 
-Ensure the `base` property in `vite.config.ts` matches your repository name:
+Ensure the `base` property in `vite.config.ts` matches your hosting path (`'/'` for custom domains like `sipwise.micky.id.au` configured in `public/CNAME`, or `'/sipwise/'` for default GitHub Pages subpath hosting):
 ```typescript
 export default defineConfig({
-  base: '/sipwise/', // Replace with your repository name
+  base: '/', // Use '/sipwise/' if not using a custom domain
   // ... rest of the config
 })
 ```

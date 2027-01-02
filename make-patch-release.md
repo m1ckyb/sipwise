@@ -12,11 +12,13 @@ Before performing any release, ensure all local quality gates pass:
 # 1. Verify code formatting and lint rules (0 errors)
 npm run lint
 
-# 2. Run Vitest unit test suite (100% passing)
+# 2. Run frontend & backend unit test suites (100% passing)
 npm test -- --run
+npm --prefix server test
 
-# 3. Verify production build compilation
+# 3. Verify frontend & backend production build compilation
 npm run build
+npm --prefix server run build
 ```
 
 ---
@@ -41,7 +43,7 @@ Verify Edge Function Secrets in **Supabase Dashboard** âž” **Edge Functions** âž
 2. **Determine New Patch Version:** Increment patch number (e.g., `0.1.23`).
 3. **Update Version Files:**
    - Change `VERSION.txt` to `0.1.23`.
-   - Change `"version"` in `package.json` to `"0.1.23"`.
+   - Change `"version"` in `package.json`, `package-lock.json`, `server/package.json`, and `server/package-lock.json` to `"0.1.23"`.
 4. **Update Changelog:**
    - Open `CHANGELOG.md`.
    - Add a new section at the top:
@@ -98,8 +100,8 @@ git push origin main
 # Return to dev branch
 git checkout dev
 
-# Create GitHub Release via gh CLI
-gh release create v0.1.23 --title "v0.1.23" --notes-file CHANGELOG.md
+# Create GitHub Release via gh CLI (pass ONLY the new release's section from CHANGELOG.md, not the whole file)
+gh release create v0.1.23 --title "v0.1.23 - Summary" --notes "<paste only the v0.1.23 section from CHANGELOG.md>"
 ```
 
 ---
@@ -132,8 +134,8 @@ git push origin dev
 git checkout main
 git pull origin main
 
-# Create GitHub Release via gh CLI
-gh release create v0.1.23 --title "v0.1.23" --notes-file CHANGELOG.md
+# Create GitHub Release via gh CLI (pass ONLY the new release's section from CHANGELOG.md, not the whole file)
+gh release create v0.1.23 --title "v0.1.23 - Summary" --notes "<paste only the v0.1.23 section from CHANGELOG.md>"
 
 # Switch back to dev
 git checkout dev

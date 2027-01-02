@@ -5,32 +5,45 @@ updates:
     schedule:
       interval: "weekly"
     target-branch: "dev"
-    open-pull-requests-limit: 20
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"
     directory: "/server"
     schedule:
       interval: "weekly"
     target-branch: "dev"
-    open-pull-requests-limit: 20
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     target-branch: "dev"
-    open-pull-requests-limit: 20
+    open-pull-requests-limit: 10
 
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
     target-branch: "dev"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 5
 
   - package-ecosystem: "docker"
     directory: "/docker"
     schedule:
       interval: "weekly"
     target-branch: "dev"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    target-branch: "dev"
+    open-pull-requests-limit: 5

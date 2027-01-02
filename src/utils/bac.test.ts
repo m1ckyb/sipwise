@@ -1,10 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { 
-  calculateWidmarkR, 
-  calculateBAC, 
-  calculateTimeToZero, 
+import {
+  calculateWidmarkR,
+  calculateBAC,
+  calculateTimeToZero,
+  isUserSober,
+  generateBACGraphData,
+  getLatestSession,
   groupIntoSessions,
-  estimateCalories
+  estimateCalories,
+  formatBAC,
 } from './bac';
 import type { Drink, Profile } from './bac';
 
@@ -15,7 +19,7 @@ describe('BAC Calculation Utility Tests', () => {
     height: 180, // cm
     age: 25, // years
     metabolismRate: 0.015,
-    displayUnit: '%'
+    displayUnit: '%',
   };
 
   const femaleProfile: Profile = {
@@ -24,7 +28,7 @@ describe('BAC Calculation Utility Tests', () => {
     height: 165, // cm
     age: 25, // years
     metabolismRate: 0.015,
-    displayUnit: '%'
+    displayUnit: '%',
   };
 
   describe('calculateWidmarkR', () => {
@@ -32,8 +36,6 @@ describe('BAC Calculation Utility Tests', () => {
       const r = calculateWidmarkR(maleProfile);
       expect(r).toBeGreaterThanOrEqual(0.5);
       expect(r).toBeLessThanOrEqual(0.9);
-      // Expected: intercept + age*25 + height*180 + weight*80 -> 2.447 - 0.09156*25 + 0.1074*180 + 0.3362*80 = 2.447 - 2.289 + 19.332 + 26.896 = 46.386
-      // r = 46.386 / (80 * 0.8) = 46.386 / 64 = ~0.7248
       expect(r).toBeCloseTo(0.725, 3);
     });
 
@@ -41,26 +43,26 @@ describe('BAC Calculation Utility Tests', () => {
       const r = calculateWidmarkR(femaleProfile);
       expect(r).toBeGreaterThanOrEqual(0.4);
       expect(r).toBeLessThanOrEqual(0.8);
-      // Expected: intercept + height*165 + weight*60 -> -2.097 + 0.1069*165 + 0.2466*60 = -2.097 + 17.6385 + 14.796 = 30.3375
-      // r = 30.3375 / (60 * 0.8) = 30.3375 / 48 = ~0.6320
       expect(r).toBeCloseTo(0.632, 3);
     });
   });
 
   describe('estimateCalories', () => {
     it('should estimate beer calories using 1.5x alcohol calories heuristic', () => {
-      // 500ml beer @ 5% -> 19.725g alcohol -> 138.075 alcohol calories -> *1.5 = 207.1125 -> 207 kcal
       expect(estimateCalories(500, 5)).toBe(207);
     });
 
     it('should estimate wine calories using 1.2x alcohol calories heuristic', () => {
-      // 150ml wine @ 12% -> 14.202g alcohol -> 99.414 alcohol calories -> *1.2 = 119.2968 -> 119 kcal
       expect(estimateCalories(150, 12)).toBe(119);
     });
 
     it('should estimate spirit calories using 1.0x alcohol calories heuristic', () => {
-      // 40ml spirit @ 40% -> 12.624g alcohol -> 88.368 alcohol calories -> 88 kcal
       expect(estimateCalories(40, 40)).toBe(88);
+    });
+
+    it('should clamp negative or NaN values safely to 0', () => {
+      expect(estimateCalories(NaN, 5)).toBe(0);
+      expect(estimateCalories(-500, 5)).toBe(0);
     });
   });
 
@@ -72,7 +74,7 @@ describe('BAC Calculation Utility Tests', () => {
     it('should return 0 if drinks are in the future', () => {
       const now = Date.now();
       const futureDrinks: Drink[] = [
-        { id: '1', timestamp: now + 100000, volume: 500, abv: 5 }
+        { id: '1', timestamp: now + 100000, volume: 500, abv: 5 },
       ];
       expect(calculateBAC(futureDrinks, maleProfile, now)).toBe(0);
     });
@@ -80,29 +82,26 @@ describe('BAC Calculation Utility Tests', () => {
     it('should calculate BAC correctly right after a drink (instant absorption)', () => {
       const now = Date.now();
       const drinks: Drink[] = [
-        { id: '1', timestamp: now, volume: 500, abv: 5 } // 500ml of 5% beer -> 25ml ethanol -> ~19.725g alcohol
+        { id: '1', timestamp: now, volume: 500, abv: 5 },
       ];
-      // male weight = 80kg, r = 0.7248
-      // addedBAC = (19.725 / (80000 * 0.7248)) * 100 = 19.725 / 57984 * 100 = ~0.034%
       const bac = calculateBAC(drinks, maleProfile, now);
       expect(bac).toBeCloseTo(0.034, 3);
     });
 
-    it('should calculate 0 BAC right after a drink when using physiological absorption ramp', () => {
+    it('should model causal physiological absorption ramp properly', () => {
       const now = Date.now();
       const drinks: Drink[] = [
-        { id: '1', timestamp: now, volume: 500, abv: 5 }
+        { id: '1', timestamp: now, volume: 500, abv: 5 },
       ];
       const physProfile = { ...maleProfile, absorptionModel: 'physiological' as const };
-      const bacRightNow = calculateBAC(drinks, physProfile, now);
-      expect(bacRightNow).toBe(0);
+      expect(calculateBAC(drinks, physProfile, now)).toBe(0);
 
-      // After 15 mins (~90% absorbed via exponential kinetics)
-      const bac15m = calculateBAC(drinks, physProfile, now + 15 * 60000);
-      expect(bac15m).toBeGreaterThan(0);
+      // After 15 mins (~90% absorbed)
+      const bac15m = calculateBAC(drinks, physProfile, now + 15 * 60_000);
+      expect(bac15m).toBeGreaterThan(0.02);
 
-      // After 30 mins (~99% absorbed, but some metabolism has occurred)
-      const bac30m = calculateBAC(drinks, physProfile, now + 30 * 60000);
+      // After 30 mins (~99% absorbed minus metabolism)
+      const bac30m = calculateBAC(drinks, physProfile, now + 30 * 60_000);
       expect(bac30m).toBeGreaterThan(0);
       expect(bac30m).toBeCloseTo(0.026, 2);
     });
@@ -110,67 +109,117 @@ describe('BAC Calculation Utility Tests', () => {
     it('should metabolize BAC over time', () => {
       const now = Date.now();
       const drinks: Drink[] = [
-        { id: '1', timestamp: now - 3600000, volume: 500, abv: 5 } // 1 hour ago
+        { id: '1', timestamp: now - 3600_000, volume: 500, abv: 5 },
       ];
-      // Initial BAC: ~0.034017%
-      // After 1 hour, minus metabolism (0.015% / hr)
-      // Expected BAC: ~0.034017 - 0.015 = ~0.019%
       const bac = calculateBAC(drinks, maleProfile, now);
       expect(bac).toBeCloseTo(0.019, 3);
     });
 
-    it('should not go below 0 BAC', () => {
+    it('should not go below 0 BAC and ignore invalid timestamps/NaN volumes', () => {
       const now = Date.now();
       const drinks: Drink[] = [
-        { id: '1', timestamp: now - 10 * 3600000, volume: 500, abv: 5 } // 10 hours ago
+        { id: '1', timestamp: now - 10 * 3600_000, volume: 500, abv: 5 },
+        { id: '2', timestamp: NaN, volume: 500, abv: 5 },
+        { id: '3', timestamp: now, volume: NaN, abv: 5 },
       ];
-      const bac = calculateBAC(drinks, maleProfile, now);
-      expect(bac).toBe(0);
+      expect(calculateBAC(drinks, maleProfile, now)).toBe(0);
     });
   });
 
-  describe('calculateTimeToZero', () => {
+  describe('calculateTimeToZero & isUserSober', () => {
     it('should return 0 if BAC is 0', () => {
       expect(calculateTimeToZero([], maleProfile)).toBe(0);
+      expect(isUserSober([], maleProfile)).toBe(true);
     });
 
-    it('should return correct hours to reach 0 BAC', () => {
+    it('should return correct hours to reach 0 BAC (instant)', () => {
       const now = Date.now();
       const drinks: Drink[] = [
-        { id: '1', timestamp: now, volume: 500, abv: 5 } // Initial BAC: ~0.034017%
+        { id: '1', timestamp: now, volume: 500, abv: 5 },
       ];
-      // Time to zero = 0.034017 / 0.015 = ~2.268 hours
       const hours = calculateTimeToZero(drinks, maleProfile, now);
       expect(hours).toBeCloseTo(2.268, 3);
+      expect(isUserSober(drinks, maleProfile, now)).toBe(false);
+    });
+
+    it('should NOT report sober or 0h immediately after drinking in physiological mode', () => {
+      const now = Date.now();
+      const drinks: Drink[] = [
+        { id: '1', timestamp: now, volume: 500, abv: 5 },
+      ];
+      const physProfile = { ...maleProfile, absorptionModel: 'physiological' as const };
+      const hours = calculateTimeToZero(drinks, physProfile, now);
+      expect(hours).toBeGreaterThan(2.0);
+      expect(hours).toBeLessThan(2.5);
+      expect(isUserSober(drinks, physProfile, now)).toBe(false);
+      expect(isUserSober(drinks, physProfile, now + 4 * 3600_000)).toBe(true);
     });
   });
 
-  describe('groupIntoSessions', () => {
-    it('should return empty list when no drinks', () => {
+  describe('generateBACGraphData', () => {
+    it('should include a Now point even when now aligns on a 30m grid boundary', () => {
+      const base = 1_700_000_000_000;
+      const drinks: Drink[] = [{ id: '1', timestamp: base, volume: 500, abv: 5 }];
+      const now = base + 30 * 60_000;
+      const points = generateBACGraphData(drinks, maleProfile, now);
+      expect(points.some(p => p.label === 'Now' && p.time === now)).toBe(true);
+    });
+
+    it('should generate a full sobriety curve for a 1-drink session in physiological mode', () => {
+      const now = 1_700_000_000_000;
+      const physProfile = { ...maleProfile, absorptionModel: 'physiological' as const };
+      const drinks: Drink[] = [{ id: '1', timestamp: now, volume: 500, abv: 5 }];
+      const points = generateBACGraphData(drinks, physProfile, now);
+      expect(points.length).toBeGreaterThan(4);
+      expect(Math.max(...points.map(p => p.bac))).toBeGreaterThan(0.02);
+    });
+  });
+
+  describe('groupIntoSessions & getLatestSession', () => {
+    it('should return empty list / null when no drinks', () => {
       expect(groupIntoSessions([], maleProfile)).toEqual([]);
+      expect(getLatestSession([], maleProfile)).toBeNull();
     });
 
     it('should group drinks within 12 hours into one session', () => {
       const now = Date.now();
       const drinks: Drink[] = [
-        { id: '1', timestamp: now - 2 * 3600000, volume: 330, abv: 5 },
-        { id: '2', timestamp: now, volume: 330, abv: 5 }
+        { id: '1', timestamp: now - 2 * 3600_000, volume: 330, abv: 5 },
+        { id: '2', timestamp: now, volume: 330, abv: 5 },
       ];
       const sessions = groupIntoSessions(drinks, maleProfile);
       expect(sessions.length).toBe(1);
       expect(sessions[0].drinks.length).toBe(2);
+      expect(getLatestSession(drinks, maleProfile)?.id).toBe(sessions[0].id);
     });
 
     it('should split drinks separated by more than 12 hours into separate sessions', () => {
       const now = Date.now();
       const drinks: Drink[] = [
-        { id: '1', timestamp: now - 15 * 3600000, volume: 330, abv: 5 },
-        { id: '2', timestamp: now, volume: 330, abv: 5 }
+        { id: '1', timestamp: now - 15 * 3600_000, volume: 330, abv: 5 },
+        { id: '2', timestamp: now, volume: 330, abv: 5 },
       ];
       const sessions = groupIntoSessions(drinks, maleProfile);
       expect(sessions.length).toBe(2);
-      expect(sessions[0].drinks.length).toBe(1); // Sorted newest session first
+      expect(sessions[0].drinks.length).toBe(1);
       expect(sessions[1].drinks.length).toBe(1);
+    });
+
+    it('should compute non-zero peakBAC for a 1-drink physiological session', () => {
+      const now = Date.now();
+      const physProfile = { ...maleProfile, absorptionModel: 'physiological' as const };
+      const drinks: Drink[] = [{ id: '1', timestamp: now, volume: 500, abv: 5 }];
+      const session = getLatestSession(drinks, physProfile);
+      expect(session).not.toBeNull();
+      expect(session!.peakBAC).toBeGreaterThan(0.02);
+    });
+  });
+
+  describe('formatBAC', () => {
+    it('formats % and ‰ correctly', () => {
+      expect(formatBAC(0.0523, '%')).toBe('0.052');
+      expect(formatBAC(0.0523, '‰')).toBe('0.52');
+      expect(formatBAC(NaN, '%')).toBe('0.000');
     });
   });
 });

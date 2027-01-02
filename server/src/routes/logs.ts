@@ -1,26 +1,40 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { db } from '../db.js';
+import { verifyToken, hashToken } from '../middleware/auth.js';
 import { checkRateLimit, getClientIp } from '../middleware/rateLimit.js';
 import type { Env } from '../types.js';
 
+const MAX_CONTEXT_BYTES = 8192;
+
 const LogSchema = z.object({
   error_message: z.string().min(1).max(500, 'Error message exceeds max length'),
-  stack_trace: z.string().max(4096, 'Stack trace exceeds max length').optional(),
-  source: z.string().max(50, 'Source name exceeds max length').optional(),
-  context: z.record(z.string(), z.unknown()).optional(),
+  stack_trace: z.string().max(4096, 'Stack trace exceeds max length').nullish(),
+  source: z.string().max(50, 'Source name exceeds max length').nullish(),
+  context: z.record(z.string(), z.unknown()).nullish(),
 });
 
 const logs = new Hono<Env>();
 
+function sanitizeString(str: string): string {
+  return str
+    .replace(/bearer\s+[^\s"',;]+/gi, 'Bearer [REDACTED]')
+    .replace(/(password|token|key|secret|auth|credential|email)["'\s]*[:=]["'\s]*([^\s"',;]+)/gi, '$1="[REDACTED]"')
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[REDACTED_EMAIL]');
+}
+
 function sanitizeObject(obj: unknown, depth = 0): unknown {
   if (depth > 8) return '[TRUNCATED]';
+  if (typeof obj === 'string') return sanitizeString(obj);
   if (!obj || typeof obj !== 'object') return obj;
   if (Array.isArray(obj)) {
-    return obj.slice(0, 50).map(item => sanitizeObject(item, depth + 1));
+    return obj.slice(0, 50).map((item) => sanitizeObject(item, depth + 1));
   }
   const sanitized: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(obj)) {
+  const entries = Object.entries(obj).slice(0, 50);
+  for (const [key, value] of entries) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const lowerKey = key.toLowerCase();
     if (
       lowerKey.includes('password') ||
@@ -32,6 +46,8 @@ function sanitizeObject(obj: unknown, depth = 0): unknown {
       lowerKey.includes('email')
     ) {
       sanitized[key] = '[REDACTED]';
+    } else if (typeof value === 'string') {
+      sanitized[key] = sanitizeString(value);
     } else if (typeof value === 'object' && value !== null) {
       sanitized[key] = sanitizeObject(value, depth + 1);
     } else {
@@ -39,13 +55,6 @@ function sanitizeObject(obj: unknown, depth = 0): unknown {
     }
   }
   return sanitized;
-}
-
-function sanitizeString(str: string): string {
-  return str
-    .replace(/bearer\s+[a-zA-Z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/(password|token|key|secret|auth|credential|email)["'\s]*[:=]["'\s]*([a-zA-Z0-9\-._~+/]+)/gi, '$1="[REDACTED]"')
-    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[REDACTED_EMAIL]');
 }
 
 logs.post('/', async (c) => {
@@ -58,14 +67,26 @@ logs.post('/', async (c) => {
     return c.json({ error: 'Too many log submissions. Rate limit exceeded.' }, 429);
   }
 
+  let token = getCookie(c, 'access_token');
   const authHeader = c.req.header('Authorization');
-  let userId: string | null = null;
+  if (!token && authHeader?.startsWith('Bearer ')) {
+    token = authHeader.slice(7);
+  }
 
-  if (authHeader?.startsWith('Bearer ')) {
+  let userId: string | null = null;
+  if (token) {
     try {
-      const { verifyToken } = await import('../middleware/auth.js');
-      const payload = verifyToken(authHeader.slice(7));
-      userId = payload.sub;
+      const payload = verifyToken(token);
+      if (payload.type === 'access') {
+        const tokenHash = hashToken(token);
+        const { rows } = await db.query(
+          'SELECT 1 FROM sipwise_token_blacklist WHERE token_hash = $1',
+          [tokenHash],
+        );
+        if (rows.length === 0) {
+          userId = payload.sub;
+        }
+      }
     } catch {
       // Token invalid — still allow anonymous error logs
     }
@@ -86,21 +107,36 @@ logs.post('/', async (c) => {
 
   const sanitizedMessage = sanitizeString(error_message);
   const sanitizedStackTrace = stack_trace ? sanitizeString(stack_trace) : null;
-  const sanitizedContext = context ? sanitizeObject(context) : null;
+  let serializedContext: string | null = null;
+  if (context) {
+    const sanitizedContext = sanitizeObject(context);
+    const jsonStr = JSON.stringify(sanitizedContext);
+    if (Buffer.byteLength(jsonStr, 'utf8') > MAX_CONTEXT_BYTES) {
+      serializedContext = JSON.stringify({ truncated: true, preview: jsonStr.slice(0, 1024) });
+    } else {
+      serializedContext = jsonStr;
+    }
+  }
 
-  await db.query(
-    'INSERT INTO sipwise_error_logs (user_id, error_message, stack_trace, source, context) VALUES ($1, $2, $3, $4, $5)',
-    [
-      userId,
-      sanitizedMessage,
-      sanitizedStackTrace,
-      source ?? 'frontend',
-      sanitizedContext ? JSON.stringify(sanitizedContext) : null
-    ],
-  );
+  try {
+    await db.query(
+      'INSERT INTO sipwise_error_logs (user_id, error_message, stack_trace, source, context) VALUES ($1, $2, $3, $4, $5)',
+      [userId, sanitizedMessage, sanitizedStackTrace, source ?? 'frontend', serializedContext],
+    );
+  } catch (err: unknown) {
+    // Handle deleted-user FK violation gracefully by retrying as anonymous log
+    const pgCode = err && typeof err === 'object' && 'code' in err ? (err as { code?: string }).code : undefined;
+    if (pgCode === '23503' && userId !== null) {
+      await db.query(
+        'INSERT INTO sipwise_error_logs (user_id, error_message, stack_trace, source, context) VALUES (NULL, $1, $2, $3, $4)',
+        [sanitizedMessage, sanitizedStackTrace, source ?? 'frontend', serializedContext],
+      );
+    } else {
+      throw err;
+    }
+  }
 
   return c.json({ success: true });
 });
 
 export default logs;
-

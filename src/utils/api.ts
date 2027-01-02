@@ -1,11 +1,16 @@
 import { API_URL } from './mode';
 
-const TOKEN_KEY = 'sipwise_api_token';
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_RETRIES = 2;
 
-export function clearToken() {
-  localStorage.removeItem(TOKEN_KEY);
+export class ApiError extends Error {
+  public readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
 }
 
 async function request<T = unknown>(
@@ -35,7 +40,10 @@ async function request<T = unknown>(
       const contentType = res.headers.get('content-type') || '';
       if (contentType.includes('application/json')) {
         try {
-          data = await res.json();
+          const parsed: unknown = await res.json();
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            data = parsed as Record<string, unknown>;
+          }
         } catch {
           data = null;
         }
@@ -43,25 +51,25 @@ async function request<T = unknown>(
     }
 
     if (!res.ok) {
-      // Retry on 5xx errors (transient) for non-body requests
       if (res.status >= 500 && method === 'GET' && attempt < MAX_RETRIES) {
         const delay = Math.min(1000 * Math.pow(2, attempt), 5000);
-        await new Promise(r => setTimeout(r, delay));
+        await new Promise((r) => setTimeout(r, delay));
         return request<T>(method, path, body, attempt + 1);
       }
       const errMsg = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
-      throw new Error(errMsg);
+      throw new ApiError(errMsg, res.status);
     }
 
     return data as T;
   } catch (err) {
-    // Retry on network/abort errors for GET requests
-    if (method === 'GET' && attempt < MAX_RETRIES && (
-      (err instanceof DOMException && err.name === 'AbortError') ||
-      (err instanceof TypeError && err.message.includes('fetch'))
-    )) {
+    if (
+      method === 'GET' &&
+      attempt < MAX_RETRIES &&
+      ((err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof TypeError && err.message.includes('fetch')))
+    ) {
       const delay = Math.min(1000 * Math.pow(2, attempt), 5000);
-      await new Promise(r => setTimeout(r, delay));
+      await new Promise((r) => setTimeout(r, delay));
       return request<T>(method, path, body, attempt + 1);
     }
     throw err;

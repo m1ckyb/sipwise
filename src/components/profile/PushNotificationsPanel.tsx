@@ -1,16 +1,26 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useAppContext } from '../../context/AppContext';
 import { supabase } from '../../utils/supabase';
 import { isLocalMode } from '../../utils/mode';
 import { apiGet } from '../../utils/api';
-import { 
-  isPushSupported, 
-  requestNotificationPermission, 
-  subscribeUserToPush, 
-  unsubscribeUserFromPush, 
+import {
+  isPushSupported,
+  requestNotificationPermission,
+  subscribeUserToPush,
+  unsubscribeUserFromPush,
   triggerLocalTestNotification,
-  syncSubscriptionToSupabase
 } from '../../utils/notifications';
+
+function maskEndpoint(raw: string | null): string {
+  if (!raw) return 'Loading...';
+  try {
+    const u = new URL(raw);
+    const tail = raw.slice(-8);
+    return `${u.origin}/…${tail}`;
+  } catch {
+    return 'Configured';
+  }
+}
 
 function PushNotificationsPanel() {
   const { user, showToast } = useAppContext();
@@ -23,17 +33,32 @@ function PushNotificationsPanel() {
   const [testNotificationTimer, setTestNotificationTimer] = useState<number | null>(null);
   const [timerSecondsLeft, setTimerSecondsLeft] = useState(0);
 
+  const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cancelScheduledNotificationRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
+    return () => {
+      if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+      cancelScheduledNotificationRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
     const checkSupportAndState = async () => {
       const supported = isPushSupported();
+      if (cancelled) return;
       setPushSupported(supported);
-      
+
       if (supported) {
         setNotificationPermission(Notification.permission);
-        
+
         try {
           const registration = await navigator.serviceWorker.ready;
           const sub = await registration.pushManager.getSubscription();
+          if (cancelled) return;
+
           setIsSubscribed(!!sub);
           if (sub) {
             setSubscriptionEndpoint(sub.endpoint);
@@ -41,7 +66,9 @@ function PushNotificationsPanel() {
               let found = false;
               if (isLocalMode) {
                 try {
-                  const data = await apiGet<{ synced: boolean }>(`/api/v1/push-subscriptions/check/${encodeURIComponent(sub.endpoint)}`);
+                  const data = await apiGet<{ synced: boolean }>(
+                    `/api/v1/push-subscriptions/check?endpoint=${encodeURIComponent(sub.endpoint)}`,
+                  );
                   found = data.synced;
                 } catch {
                   found = false;
@@ -49,12 +76,12 @@ function PushNotificationsPanel() {
               } else {
                 const { data, error } = await supabase
                   .from('push_subscriptions')
-                  .select('*')
+                  .select('endpoint')
                   .eq('endpoint', sub.endpoint)
                   .maybeSingle();
                 found = !!data && !error;
               }
-              setSyncStatus(found ? 'synced' : 'local');
+              if (!cancelled) setSyncStatus(found ? 'synced' : 'local');
             } else {
               setSyncStatus('local');
             }
@@ -64,8 +91,11 @@ function PushNotificationsPanel() {
         }
       }
     };
-    
-    checkSupportAndState();
+
+    void checkSupportAndState();
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   const handleToggleNotifications = async () => {
@@ -84,12 +114,11 @@ function PushNotificationsPanel() {
         const perm = await requestNotificationPermission();
         setNotificationPermission(perm);
         if (perm === 'granted') {
-          const sub = await subscribeUserToPush();
-          if (sub) {
+          const result = await subscribeUserToPush();
+          if (result) {
             setIsSubscribed(true);
-            setSubscriptionEndpoint(sub.endpoint);
-            const synced = await syncSubscriptionToSupabase(sub);
-            setSyncStatus(synced ? 'synced' : 'local');
+            setSubscriptionEndpoint(result.subscription.endpoint);
+            setSyncStatus(result.synced ? 'synced' : 'local');
             showToast('Successfully subscribed to push notifications!', 'success');
           } else {
             showToast('Failed to subscribe to push notifications. Please try again.', 'error');
@@ -106,27 +135,41 @@ function PushNotificationsPanel() {
   };
 
   const handleSendTestNotification = async (delay: number) => {
+    if (countdownIntervalRef.current) {
+      clearInterval(countdownIntervalRef.current);
+      countdownIntervalRef.current = null;
+    }
     try {
       if (delay > 0) {
+        const cancelFn = await triggerLocalTestNotification(delay);
+        cancelScheduledNotificationRef.current = cancelFn ?? null;
         setTimerSecondsLeft(delay);
         setTestNotificationTimer(delay);
-        const interval = setInterval(() => {
+        countdownIntervalRef.current = setInterval(() => {
           setTimerSecondsLeft((prev) => {
             if (prev <= 1) {
-              clearInterval(interval);
+              if (countdownIntervalRef.current) {
+                clearInterval(countdownIntervalRef.current);
+                countdownIntervalRef.current = null;
+              }
               setTestNotificationTimer(null);
               return 0;
             }
             return prev - 1;
           });
         }, 1000);
-        
-        await triggerLocalTestNotification(delay);
+
         showToast(`Test notification scheduled in ${delay} seconds. Make sure to minimize the app.`, 'info');
       } else {
         await triggerLocalTestNotification(0);
       }
     } catch (err) {
+      if (countdownIntervalRef.current) {
+        clearInterval(countdownIntervalRef.current);
+        countdownIntervalRef.current = null;
+      }
+      setTestNotificationTimer(null);
+      setTimerSecondsLeft(0);
       console.error('Test notification error:', err);
       showToast('Failed to send test notification. Please check that notifications are enabled.', 'error');
     }
@@ -134,9 +177,9 @@ function PushNotificationsPanel() {
 
   return (
     <div className={`form-section ${isOpen ? 'open' : 'collapsed'}`}>
-      <button 
-        type="button" 
-        className="section-title-btn" 
+      <button
+        type="button"
+        className="section-title-btn"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
       >
@@ -161,11 +204,11 @@ function PushNotificationsPanel() {
                   <div className="status-info">
                     <span className="label">Status</span>
                     <strong>
-                      {notificationPermission === 'denied' 
-                        ? '🚫 Blocked (Permission Denied)' 
-                        : isSubscribed 
-                        ? '✅ Enabled' 
-                        : '💤 Disabled'}
+                      {notificationPermission === 'denied'
+                        ? '🚫 Blocked (Permission Denied)'
+                        : isSubscribed
+                          ? '✅ Enabled'
+                          : '💤 Disabled'}
                     </strong>
                     {isSubscribed && syncStatus && (
                       <span className={`sync-badge ${syncStatus}`}>
@@ -173,8 +216,8 @@ function PushNotificationsPanel() {
                       </span>
                     )}
                   </div>
-                  
-                  <button 
+
+                  <button
                     type="button"
                     className={`btn ${isSubscribed ? 'btn-outline' : 'btn-primary'}`}
                     onClick={handleToggleNotifications}
@@ -195,14 +238,14 @@ function PushNotificationsPanel() {
                   <div className="notification-details">
                     <div className="details-group">
                       <span className="label">Device Subscription Endpoint</span>
-                      <code className="endpoint-box">{subscriptionEndpoint || 'Loading...'}</code>
+                      <code className="endpoint-box">{maskEndpoint(subscriptionEndpoint)}</code>
                     </div>
-                    
+
                     <div className="test-notification-section">
                       <span className="label">Test Notification</span>
                       <p className="help-text">Verify notifications work. Click the delayed option and minimize the app or lock your screen.</p>
                       <div className="test-buttons">
-                        <button 
+                        <button
                           type="button"
                           className="btn btn-secondary"
                           onClick={() => handleSendTestNotification(0)}
@@ -210,14 +253,14 @@ function PushNotificationsPanel() {
                         >
                           Send Now
                         </button>
-                        <button 
+                        <button
                           type="button"
                           className="btn btn-secondary"
                           onClick={() => handleSendTestNotification(5)}
                           disabled={testNotificationTimer !== null}
                         >
-                          {testNotificationTimer !== null 
-                            ? `Sending in ${timerSecondsLeft}s...` 
+                          {testNotificationTimer !== null
+                            ? `Sending in ${timerSecondsLeft}s...`
                             : 'Send in 5 Seconds'}
                         </button>
                       </div>
@@ -231,6 +274,6 @@ function PushNotificationsPanel() {
       </div>
     </div>
   );
-};
+}
 
 export default PushNotificationsPanel;

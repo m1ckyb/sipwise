@@ -6,14 +6,21 @@ on:
       - main
       - dev
 
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   pr-staging-preview:
     name: Staging & PR Preview Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -33,8 +40,14 @@ jobs:
       - name: Lint 🔍
         run: npm run lint
 
-      - name: Run Tests 🧪
+      - name: Run Frontend Tests 🧪
         run: npm test -- --run
+
+      - name: Build & Test Backend 🧪
+        run: cd server && npm ci && npm run build && npm test -- --run
+        env:
+          JWT_SECRET: ci-test-secret-must-be-at-least-32-chars
+          ENCRYPTION_SECRET: ci-test-encryption-secret-must-be-at-least-32-chars
 
       - name: Build Preview 🏗️
         run: npm run build
@@ -50,19 +63,38 @@ jobs:
           path: dist/
           retention-days: 7
 
-      - name: Post PR Preview Status Comment 💬
+      - name: Upsert PR Preview Status Comment 💬
         uses: actions/github-script@v9
-        if: github.event.name == 'pull_request'
+        if: github.event.name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
-            const message = `### 🚀 Staging & PR Preview Build Passed!\n\n` +
-              `- **Linting & Tests:** Passed 100%\n` +
+            const marker = '<!-- sipwise-pr-preview-status -->';
+            const baseRef = context.payload.pull_request?.base?.ref || 'dev';
+            const body = `${marker}\n### 🚀 Staging & PR Preview Build Passed!\n\n` +
+              `- **Frontend Lint, Tests & Build:** Passed 100%\n` +
+              `- **Backend Typecheck & Tests:** Passed 100%\n` +
               `- **Preview Artifact:** Downloadable from workflow run actions\n` +
-              `- **Status:** Ready for review and merge into \`main\`.`;
-            github.rest.issues.createComment({
+              `- **Status:** Ready for review and merge into \`${baseRef}\`.`;
+
+            const { data: comments } = await github.rest.issues.listComments({
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
-              body: message
             });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                comment_id: existing.id,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                issue_number: context.issue.number,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body,
+              });
+            }

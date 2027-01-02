@@ -14,7 +14,15 @@ dist-ssr
 .env
 .env.*
 !.env.example
+!docker/.env.example
 server/dist
+
+# Runtime backups, TLS keys, and Supabase CLI local state
+backups/
+certs/
+*.pem
+*.key
+supabase/.temp/
 
 # Editor directories and files
 .vscode/*

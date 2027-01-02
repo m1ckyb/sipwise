@@ -2,66 +2,68 @@ import { useState, type FormEvent } from 'react';
 import { useAppContext } from '../../context/AppContext';
 import { supabase } from '../../utils/supabase';
 import { isLocalMode } from '../../utils/mode';
-import { apiPost } from '../../utils/api';
+import { ApiError, apiPost } from '../../utils/api';
 
 function AuthPanel() {
-  const { 
-    user, lastSynced, isSyncing, pushError, signOut, pushToCloud, pullFromCloud, showToast 
-  } = useAppContext();
+  const { user, refreshUser, lastSynced, isSyncing, pushError, signOut, syncNow, showToast } = useAppContext();
   const [isOpen, setIsOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleAuth = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setAuthError(null);
+    setIsSubmitting(true);
     try {
       if (isLocalMode) {
         const endpoint = authMode === 'login' ? '/api/v1/auth/login' : '/api/v1/auth/signup';
         await apiPost(endpoint, { email, password });
-        // Reload user from /me so AppContext picks up the new user
-        window.location.reload();
+        await refreshUser();
+        setPassword('');
+        showToast(
+          authMode === 'login' ? 'Logged in successfully!' : 'Account created successfully!',
+          'success',
+        );
       } else {
-        const { error } = authMode === 'login' 
-          ? await supabase.auth.signInWithPassword({ email, password })
-          : await supabase.auth.signUp({ email, password });
-        
+        const { error } =
+          authMode === 'login'
+            ? await supabase.auth.signInWithPassword({ email, password })
+            : await supabase.auth.signUp({ email, password });
+
         if (error) {
           setAuthError(
             authMode === 'login'
               ? 'Invalid email or password. Please try again.'
-              : 'Could not create account. The email may already be registered.'
+              : 'Could not create account. The email may already be registered.',
           );
           return;
         }
+        setPassword('');
         showToast(
           authMode === 'login' ? 'Logged in successfully!' : 'Account created successfully!',
-          'success'
+          'success',
         );
       }
-    } catch {
-      setAuthError('An unexpected error occurred. Please try again.');
-    }
-  };
-
-  const handleSync = async () => {
-    showToast('Syncing data...', 'info');
-    await pushToCloud();
-    try {
-      await pullFromCloud();
-      showToast('Sync complete!', 'success');
-    } catch {
-      showToast('Sync completed (push only, pull failed)', 'info');
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 400 || err.status === 401 || err.status === 409 || err.status === 429)) {
+        setAuthError(err.message);
+      } else {
+        setAuthError('An unexpected error occurred. Please try again.');
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
     <div className={`form-section ${isOpen ? 'open' : 'collapsed'}`}>
-      <button 
-        type="button" 
-        className="section-title-btn" 
+      <button
+        type="button"
+        className="section-title-btn"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
       >
@@ -81,30 +83,39 @@ function AuthPanel() {
                     : 'Sync your data across devices using a free account.'}
                 </p>
                 <form onSubmit={handleAuth} className="auth-form">
-                  <input 
-                    type="email" 
-                    placeholder="Email" 
-                    value={email} 
-                    onChange={e => setEmail(e.target.value)} 
-                    required 
+                  <input
+                    type="email"
+                    placeholder="Email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    disabled={isSubmitting}
                     aria-label="Email address"
                   />
-                  <input 
-                    type="password" 
-                    placeholder="Password" 
-                    value={password} 
-                    onChange={e => setPassword(e.target.value)} 
-                    required 
+                  <input
+                    type="password"
+                    placeholder="Password"
+                    autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    disabled={isSubmitting}
                     aria-label="Password"
                   />
                   {authError && <p className="error-text">{authError}</p>}
-                  <button type="submit" className="btn btn-primary">
-                    {authMode === 'login' ? 'Login' : 'Sign Up'}
+                  <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+                    {isSubmitting ? 'Please wait...' : authMode === 'login' ? 'Login' : 'Sign Up'}
                   </button>
                 </form>
-                <button 
-                  className="text-btn" 
-                  onClick={() => setAuthMode(authMode === 'login' ? 'signup' : 'login')}
+                <button
+                  type="button"
+                  className="text-btn"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setAuthError(null);
+                    setAuthMode(authMode === 'login' ? 'signup' : 'login');
+                  }}
                 >
                   {authMode === 'login' ? 'Need an account? Sign Up' : 'Have an account? Login'}
                 </button>
@@ -117,7 +128,7 @@ function AuthPanel() {
                 </div>
                 <div className="status-row">
                   <span>Last Synced:</span>
-                  <span>{isSyncing ? 'Syncing...' : (lastSynced || 'Never')}</span>
+                  <span>{isSyncing ? 'Syncing...' : lastSynced || 'Never'}</span>
                 </div>
                 {pushError && (
                   <div className="error-box" style={{ marginTop: '8px', fontSize: '0.85rem' }}>
@@ -125,10 +136,10 @@ function AuthPanel() {
                   </div>
                 )}
                 <div className="sync-actions">
-                  <button className="btn btn-secondary" onClick={handleSync} disabled={isSyncing}>
+                  <button type="button" className="btn btn-secondary" onClick={() => void syncNow()} disabled={isSyncing}>
                     Sync Now
                   </button>
-                  <button className="btn btn-outline" onClick={signOut}>
+                  <button type="button" className="btn btn-outline" onClick={() => void signOut()}>
                     Sign Out
                   </button>
                 </div>
@@ -139,6 +150,6 @@ function AuthPanel() {
       </div>
     </div>
   );
-};
+}
 
 export default AuthPanel;

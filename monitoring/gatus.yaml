@@ -1,26 +1,61 @@
 # Gatus Monitoring Configuration for SipWise
 # https://github.com/TwiN/gatus
+# Set SUPABASE_PROJECT_ID and DISCORD_WEBHOOK_URL in your Gatus environment.
+
+alerting:
+  discord:
+    webhook-url: "${DISCORD_WEBHOOK_URL}"
+    default-alert:
+      enabled: true
+      failure-threshold: 2
+      success-threshold: 2
+      send-on-resolved: true
 
 endpoints:
   - name: SipWise API Edge Function
     group: sipwise-production
-    url: "https://YOUR_SUPABASE_PROJECT_ID.supabase.co/functions/v1/api"
-    method: OPTIONS
+    url: "https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/api"
+    method: GET
     interval: 60s
     conditions:
-      - "[STATUS] == 200 || [STATUS] == 401"
+      - "[STATUS] == 401"
       - "[RESPONSE_TIME] < 2000"
     alerts:
       - type: discord
-        enabled: true
-        failure-threshold: 2
-        success-threshold: 2
 
-  - name: SipWise Frontend CDN
+  - name: SipWise Check-Alerts Edge Function
     group: sipwise-production
-    url: "https://m1ckyb.github.io/sipwise/"
+    url: "https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/check-alerts"
+    method: POST
+    interval: 300s
+    conditions:
+      - "[STATUS] == 401"
+      - "[RESPONSE_TIME] < 2000"
+    alerts:
+      - type: discord
+
+  - name: SipWise Frontend
+    group: sipwise-production
+    url: "https://sipwise.micky.id.au/"
     method: GET
     interval: 60s
     conditions:
       - "[STATUS] == 200"
-      - "[BODY] == *SipWise*"
+      - "[BODY] == pat(*SipWise*)"
+      - "[CERTIFICATE_EXPIRATION] > 168h"
+    alerts:
+      - type: discord
+
+  # Uncomment when monitoring a self-hosted Docker deployment:
+  # - name: SipWise Self-Hosted Health
+  #   group: sipwise-self-hosted
+  #   url: "https://${SIPWISE_DOMAIN}/api/health"
+  #   method: GET
+  #   interval: 60s
+  #   conditions:
+  #     - "[STATUS] == 200"
+  #     - "[BODY].status == ok"
+  #     - "[BODY].db == ok"
+  #     - "[CERTIFICATE_EXPIRATION] > 168h"
+  #   alerts:
+  #     - type: discord

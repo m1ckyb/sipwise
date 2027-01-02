@@ -1,9 +1,5 @@
 import type { MiddlewareHandler } from 'hono/types';
-
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
-  .split(',')
-  .map(s => s.trim())
-  .filter(Boolean);
+import { getAllowedOrigins } from '../utils/origins.js';
 
 export const csrfProtection: MiddlewareHandler = async (c, next) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) {
@@ -14,6 +10,8 @@ export const csrfProtection: MiddlewareHandler = async (c, next) => {
   if (c.req.path.startsWith('/api/v1/bac') && c.req.header('x-api-key')) {
     return next();
   }
+
+  const allowedOrigins = getAllowedOrigins();
 
   if (allowedOrigins.length === 0) {
     // Fail closed unless explicitly running in development/test

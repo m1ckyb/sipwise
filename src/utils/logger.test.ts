@@ -1,4 +1,16 @@
 import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('./supabase', () => ({
+  supabase: {
+    auth: {
+      getSession: vi.fn().mockResolvedValue({ data: { session: null } }),
+    },
+    from: vi.fn(() => ({
+      insert: vi.fn().mockResolvedValue({ error: null }),
+    })),
+  },
+}));
+
 import { logger } from './logger';
 
 describe('Logger Utility Tests', () => {
@@ -14,15 +26,17 @@ describe('Logger Utility Tests', () => {
     consoleSpy.mockRestore();
   });
 
-  it('should format error log payloads correctly', () => {
+  it('should format error log payloads and redact PII/secrets', () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    logger.error('Test error message', { code: 500 });
+    logger.error('Failure for alice@example.com with Bearer secret-jwt', { code: 500, token: 'abc' });
     expect(consoleSpy).toHaveBeenCalled();
     const logArg = consoleSpy.mock.calls[0][0];
     const parsed = JSON.parse(logArg);
-    expect(parsed.message).toBe('Test error message');
+    expect(parsed.message).toContain('[REDACTED_EMAIL]');
+    expect(parsed.message).toContain('Bearer [REDACTED]');
     expect(parsed.level).toBe('error');
     expect(parsed.context?.code).toBe(500);
+    expect(parsed.context?.token).toBe('[REDACTED]');
     consoleSpy.mockRestore();
   });
 });

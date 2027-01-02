@@ -1,14 +1,49 @@
-import { defineConfig } from 'vitest/config'
-import react from '@vitejs/plugin-react'
-import { VitePWA } from 'vite-plugin-pwa'
+import { defineConfig } from 'vitest/config';
+import type { Plugin } from 'vite';
+import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
+
+function cspConnectSrcPlugin(): Plugin {
+  return {
+    name: 'sipwise-csp-connect-src',
+    transformIndexHtml(html) {
+      const extras: string[] = [];
+      const isLocal = process.env.VITE_LOCAL_MODE === 'true' || Boolean(process.env.VITE_API_URL);
+
+      if (process.env.VITE_API_URL) {
+        try {
+          extras.push(new URL(process.env.VITE_API_URL).origin);
+        } catch {
+          // Relative path — covered by 'self'
+        }
+      }
+
+      if (!isLocal) {
+        if (process.env.VITE_SUPABASE_URL) {
+          try {
+            const supaOrigin = new URL(process.env.VITE_SUPABASE_URL).origin;
+            extras.push(supaOrigin, supaOrigin.replace(/^https:/, 'wss:'));
+          } catch {
+            extras.push('https://*.supabase.co', 'wss://*.supabase.co');
+          }
+        } else {
+          extras.push('https://*.supabase.co', 'wss://*.supabase.co');
+        }
+      }
+
+      return html.replace('__CONNECT_SRC_EXTRA__', extras.join(' ')).replace(/\s+;/g, ';');
+    },
+  };
+}
 
 // https://vite.dev/config/
 export default defineConfig({
   test: {
     exclude: ['**/node_modules/**', '**/dist/**', 'server/**'],
   },
-  base: '/', // Change this to your repository name
+  base: '/',
   plugins: [
+    cspConnectSrcPlugin(),
     react(),
     VitePWA({
       strategies: 'injectManifest',
@@ -28,17 +63,17 @@ export default defineConfig({
             src: 'favicon.svg',
             sizes: 'any',
             type: 'image/svg+xml',
-            purpose: 'any'
+            purpose: 'any',
           },
           {
             src: 'favicon.svg',
             sizes: '512x512',
             type: 'image/svg+xml',
-            purpose: 'maskable'
-          }
-        ]
-      }
-    })
+            purpose: 'maskable',
+          },
+        ],
+      },
+    }),
   ],
   build: {
     rollupOptions: {
@@ -50,8 +85,8 @@ export default defineConfig({
           if (id.includes('node_modules/@supabase')) {
             return 'vendor-supabase';
           }
-        }
-      }
-    }
-  }
-})
+        },
+      },
+    },
+  },
+});

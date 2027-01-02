@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -21,18 +21,28 @@ const ConfirmModal = memo(function ConfirmModal({
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onCancel]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="confirm-overlay" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-      <div className="confirm-box">
+    <div className="confirm-overlay" role="dialog" aria-modal="true" aria-labelledby="confirm-title" onClick={onCancel}>
+      <div className="confirm-box" onClick={(e) => e.stopPropagation()}>
         <h3 id="confirm-title">{title}</h3>
         <p>{message}</p>
         <div className="confirm-actions">
-          <button className="btn btn-outline" onClick={onCancel} autoFocus>
+          <button type="button" className="btn btn-outline" onClick={onCancel} autoFocus>
             {cancelLabel}
           </button>
           <button
+            type="button"
             className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
             onClick={onConfirm}
           >
