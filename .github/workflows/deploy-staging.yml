@@ -72,6 +72,8 @@ jobs:
       POSTGRES_PASSWORD: ci-test-postgres-password
       JWT_SECRET: ci-test-secret-must-be-at-least-32-chars
       ENCRYPTION_SECRET: ci-test-encryption-secret-must-be-at-least-32-chars
+      HTTP_PORT: "18080"
+      HTTPS_PORT: "18443"
       ALLOWED_ORIGINS: https://localhost
     steps:
       - name: Checkout
@@ -103,15 +105,15 @@ jobs:
         run: |
           docker compose up -d || { docker compose logs; docker compose down; exit 1; }
           for i in $(seq 1 20); do
-            if curl -sfkL https://localhost/api/health | grep -q '"status":"ok"'; then
+            if curl -sfkL -H "Host: localhost" https://localhost:18443/api/health | grep -q '"status":"ok"'; then
               echo "Health check passed"
-              METRICS_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost/api/metrics)
+              METRICS_STATUS=$(curl -sk -H "Host: localhost" -o /dev/null -w "%{http_code}" https://localhost:18443/api/metrics)
               if [ "$METRICS_STATUS" -ne 403 ]; then
                 echo "::error::/api/metrics should be blocked (expected 403, got $METRICS_STATUS)"
                 docker compose down
                 exit 1
               fi
-              ME_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" https://localhost/api/v1/auth/me)
+              ME_STATUS=$(curl -sk -H "Host: localhost" -o /dev/null -w "%{http_code}" https://localhost:18443/api/v1/auth/me)
               if [ "$ME_STATUS" -ne 401 ]; then
                 echo "::error::/api/v1/auth/me smoke check failed (expected 401, got $ME_STATUS)"
                 docker compose down

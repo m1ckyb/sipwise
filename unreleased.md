@@ -19,6 +19,7 @@
 - Updated `README.md`, `docker/.env.example`, `.env.example`, `monitoring/gatus.yaml`, `make-patch-release.md`, `tests/pentest.sh`, and `tests/performance.js` to match the Caddy + `/api/v1` architecture.
 
 ### Fixed
+- **CI Docker port conflict**: Parameterized host ports in `docker-compose.yml` (`HTTP_PORT`, `HTTPS_PORT`) and configured CI `docker-build` smoke checks to bind ephemeral ports `18080`/`18443`, preventing `0.0.0.0:443/tcp: address already in use` failures on GitHub runners.
 - **Physiological BAC model**: Replaced non-causal absorption math with causal two-compartment forward integration so `calculateTimeToZero`, `isUserSober`, `peakBAC`, `generateBACGraphData`, `Dashboard` predictions, and sober notifications no longer report false "Sober / 0h" right after drinking.
 - **Cross-account data leakage & sync loss**: `signOut` now wipes local state and `localStorage`; `pullFromCloud` handles `404` for new self-hosted users, updates `profileRef.current` synchronously, and aborts overwrite when `pushToCloud` fails.
 - **SSRF & security hardening**: Enforced HTTPS + allowlisted Web Push hosts and endpoint equality on push subscription registration/delivery; rejected placeholder `JWT_SECRET`/`ENCRYPTION_SECRET`; eliminated login timing side-channel; verified user existence on `/auth/refresh`; added AAD binding (v2) in `crypto.ts`; guarded `/api/metrics*`; added rate limits & per-user caps across `/data`, `/keys`, `/push-subscriptions`, and Supabase Edge `api`.

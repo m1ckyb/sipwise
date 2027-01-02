@@ -108,9 +108,9 @@ services:
       # Use localhost (default) for local development — Caddy uses its internal CA.
       DOMAIN: ${DOMAIN:-localhost}
     ports:
-      - "80:8080"
-      - "443:8443"
-      - "443:8443/udp"
+      - "${HTTP_PORT:-80}:8080"
+      - "${HTTPS_PORT:-443}:8443"
+      - "${HTTPS_PORT:-443}:8443/udp"
     volumes:
       - caddy_data:/data
       - caddy_config:/config
