@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Calendar Versioning](https://calver.org/) (`YYYY.M.PATCH`; historical `0.x.y` releases used SemVer).
 
+## [2027.1.1] - 2027-01-02
+
+### Fixed
+- Split `sipwise-frontend` Trivy scanning in CI into `CRITICAL,HIGH` for Alpine OS packages (`vuln-type: os`) and `CRITICAL` (`ignore-unfixed: true`) for upstream prebuilt `usr/bin/caddy` Go stdlib libraries so un-rebuilt upstream Caddy Go HIGH advisories do not block deploys.
+
 ## [2027.1.0] - 2027-01-02
 
 ### Added
